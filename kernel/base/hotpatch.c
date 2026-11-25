@@ -85,6 +85,7 @@ int hotpatch_nosync(void *addr, uint32_t value)
     modify_entry_kernel(tp, entry, (ori_prot | PTE_DBM) & ~PTE_RDONLY);
     *(uint32_t *)tp = value;
     modify_entry_kernel(tp, entry, ori_prot);
+    flush_icache_range(tp, tp + sizeof(uint32_t));
     flush_icache_all();
     return 0;
 }
@@ -134,13 +135,16 @@ int hotpatch(void *addrs[], uint32_t values[], int cnt)
         .index = ATOMIC_INIT(0),
     };
     if (cnt <= 0) return -EINVAL;
-    if (kver < VERSION(4, 6, 0)) {
-        /* Legacy: use the kernel's own aarch64_insn_patch_text() when available —
-         * this is the path fp_hook/hook_install used before the hotpatch
-         * migration and the one that boots 4.x.  fall back to a direct write
-         * only if it cannot be resolved. */
-        if (kver >= VERSION(4, 4, 255)) {
-            if (kfunc(aarch64_insn_patch_text)) return kfunc(aarch64_insn_patch_text)(addrs, values, cnt);
+    if (hotpatch_use_legacy()) {
+        /* Legacy: use the kernel's own aarch64_insn_patch_text() when available,
+         * but ONLY if interrupts are unmasked and secondary CPUs are online.
+         * At early boot (paging_init / rest_init before SMP or with IRQs masked),
+         * stop_machine cannot run. Always fall back to hotpatch_nosync if
+         * aarch64_insn_patch_text cannot run or fails. */
+        if (!is_interrupt_masked() && cpu_online_mask && num_online_cpus() > 1 &&
+            kfunc(aarch64_insn_patch_text)) {
+            int ret = kfunc(aarch64_insn_patch_text)(addrs, values, cnt);
+            if (!ret) return 0;
         }
         for (int i = 0; i < cnt; ++i) {
             int rc = hotpatch_nosync(addrs[i], values[i]);
@@ -182,7 +186,7 @@ void hotpatch_symbol_init()
 
 int hotpatch_init()
 {
-    if (kver < VERSION(4, 6, 0)) {
+    if (hotpatch_use_legacy()) {
         log_boot("hotpatch backend: legacy aarch64_insn_patch_text");
         return 0;
     }

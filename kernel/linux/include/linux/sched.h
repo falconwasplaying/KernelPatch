@@ -176,7 +176,9 @@ static inline struct task_struct *find_task_by_pid_ns(pid_t nr, struct pid_names
 
 static inline struct task_struct *find_get_task_by_vpid(pid_t nr)
 {
-    kfunc_direct_call(find_get_task_by_vpid, nr);
+    kfunc_call(find_get_task_by_vpid, nr);
+    kfunc_not_found();
+    return 0;
 }
 
 #endif

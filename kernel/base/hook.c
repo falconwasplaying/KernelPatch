@@ -4,6 +4,7 @@
  */
 
 #include <hook.h>
+#include <cache.h>
 #include <io.h>
 #include <symbol.h>
 #include <pgtable.h>
@@ -585,6 +586,8 @@ hook_err_t hook_prepare(hook_t *hook)
     uint64_t back_dst_addr = hook->origin_addr + hook->tramp_insts_num * 4;
     uint32_t *buf = hook->relo_insts + hook->relo_insts_num;
     hook->relo_insts_num += branch_from_to(buf, back_src_addr, back_dst_addr);
+    flush_icache_range((unsigned long)hook->relo_insts,
+                       (unsigned long)(hook->relo_insts + hook->relo_insts_num));
     return HOOK_NO_ERR;
 }
 KP_EXPORT_SYMBOL(hook_prepare);
@@ -691,6 +694,7 @@ static hook_err_t hook_chain_prepare(uint32_t *transit, int32_t argno)
     for (int i = 0; i < transit_num; i++) {
         transit[i + 6] = ((uint32_t *)transit_start)[i];
     }
+    flush_icache_range((unsigned long)transit, (unsigned long)(transit + transit_num + 6));
     return HOOK_NO_ERR;
 }
 #else

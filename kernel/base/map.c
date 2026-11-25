@@ -78,12 +78,21 @@ static void flush_tlb_all()
     asm volatile("isb" : : : "memory");
 }
 
-static void flush_icache_all(void)
+static __noinline void flush_icache_range_map(uint64_t start, uint64_t end)
 {
-    asm volatile("dsb ish" : : : "memory");
-    asm volatile("ic ialluis");
-    asm volatile("dsb ish" : : : "memory");
-    asm volatile("isb" : : : "memory");
+    uint64_t ctr;
+    asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uint64_t dline = 4ull << ((ctr >> 16) & 0xf);
+    for (uint64_t addr = start & ~(dline - 1); addr < end; addr += dline) {
+        asm volatile("dc cvau, %0" : : "r"(addr) : "memory");
+    }
+    asm volatile("dsb ish\n"
+                 "ic ialluis\n"
+                 "dsb ish\n"
+                 "isb"
+                 :
+                 :
+                 : "memory");
 }
 
 // The map region is copied to a different kernel address at boot, so it must be
@@ -137,14 +146,23 @@ static __noinline void mem_proc(map_data_t *data)
     data->page_shift = page_shift;
 
     // linear
-    if (data->map_symbol.memblock_virt_alloc_relo) {
+    if (data->map_symbol.memblock_virt_alloc_type == MAP_SYM_MEMBLOCK_VIRT_ALLOC_MEMSTART) {
+        uint64_t memstart_addr = *(uint64_t *)data->map_symbol.memblock_virt_alloc_relo;
+        if (memstart_addr == (uint64_t)-1 || memstart_addr == 0 || (memstart_addr & 0x1fffff) != 0) {
+            memstart_addr = data->kernel_pa & ~((1ull << 30) - 1);
+            if (!memstart_addr) memstart_addr = 0x80000000;
+        }
+        uint64_t page_offset = ~((1ull << (data->va1_bits - 1)) - 1);
+        data->linear_voffset = page_offset - memstart_addr;
+    } else if (data->map_symbol.memblock_phys_alloc_type != MAP_SYM_MEMBLOCK_ALLOC_TRY_NID &&
+               data->map_symbol.memblock_virt_alloc_relo) {
         uint64_t detect_phys =
             ((memblock_phys_alloc_try_nid_f)data->map_symbol.memblock_phys_alloc_relo)(0, 0x10, NUMA_NO_NODE);
         uint64_t detect_virt = (uint64_t)((memblock_virt_alloc_try_nid_f)data->map_symbol.memblock_virt_alloc_relo)(
             0, 0x10, detect_phys, detect_phys, NUMA_NO_NODE);
-        data->linear_voffset = detect_virt - detect_phys;
-    } else {
-        __builtin_trap();
+        if (detect_virt && detect_phys) {
+            data->linear_voffset = detect_virt - detect_phys;
+        }
     }
 }
 
@@ -159,7 +177,7 @@ static uint64_t __noinline get_or_create_pte(map_data_t *data, uint64_t va, uint
 
     uint64_t ttbr1_el1;
     asm volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1_el1));
-    uint64_t baddr = ttbr1_el1 & 0xFFFFFFFFFFFE;
+    uint64_t baddr = ttbr1_el1 & 0x0000FFFFFFFFFFFFULL;
     uint64_t page_size = 1 << page_shift;
     uint64_t page_size_mask = ~(page_size - 1);
     uint64_t attr_prot = 0x40000000000703 | attr_indx;
@@ -189,10 +207,11 @@ static uint64_t __noinline get_or_create_pte(map_data_t *data, uint64_t va, uint
             if (lv != 3) {
                 pxd_pa = map_phys_alloc(data, page_size, page_size);
                 alloc_flag = 1;
+                pxd_desc = pxd_pa | 0x3;
             } else {
                 pxd_pa = pa;
+                pxd_desc = (pxd_pa) | attr_prot;
             }
-            pxd_desc = (pxd_pa) | attr_prot;
             *((uint64_t *)pxd_entry_va) = pxd_desc;
         }
         pxd_va = phys_to_lm(data, pxd_pa);
@@ -251,7 +270,7 @@ static int scratch_prep(map_data_t *data, scratch_t *sc)
     uint64_t ttbr1;
     asm volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
     uint64_t page_size = 1 << data->page_shift;
-    uint64_t pgd_pa = ttbr1 & ~(page_size - 1);
+    uint64_t pgd_pa = (ttbr1 & 0x0000FFFFFFFFFFFFULL) & ~(page_size - 1);
     // the top-level table must live inside the kernel image (.bss) for the
     // image mapping below to reach it
     if (pgd_pa < data->kernel_pa || pgd_pa >= data->kernel_pa + 0x8000000) return -1;
@@ -284,7 +303,7 @@ static void scratch_activate(map_data_t *data, scratch_t *sc)
 {
     uint64_t ttbr1;
     asm volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
-    uint64_t pgd_pa = ttbr1 & ~((1ull << sc->page_shift) - 1);
+    uint64_t pgd_pa = (ttbr1 & 0x0000FFFFFFFFFFFFULL) & ~((1ull << sc->page_shift) - 1);
     sc->pgd_va = pgd_pa + data->kimage_voffset;
     // every intermediate slot re-enters the top table itself
     for (int k = 0; k < sc->nslots - 1; k++) {
@@ -527,7 +546,7 @@ void __noinline _paging_init()
     } else {
         *(uint32_t *)(paging_init_va) = data->paging_init_backup;
     }
-    flush_icache_all();
+    flush_icache_range_map(paging_init_va, paging_init_va + sizeof(uint32_t));
     ((paging_init_f)(paging_init_va))();
     // can't write data below
 
@@ -583,7 +602,7 @@ void __noinline _paging_init()
         *(uint64_t *)(start_va + data->start_size + i) = *(uint64_t *)(old_start_va + data->start_img_size + i);
     }
 
-    flush_icache_all();
+    flush_icache_range_map(start_va, start_va + data->start_size);
 
     // free old start
     ((memblock_free_f)data->map_symbol.memblock_free_relo)(old_start_pa, reserve_size);

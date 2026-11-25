@@ -114,6 +114,106 @@ static unsigned long resolve_kallsyms_lookup_name_by_backward_symbol_scan(unsign
 }
 #endif
 
+static unsigned long kp_builtin_kallsyms_lookup_name(const char *name)
+{
+    if (!name || !name[0]) return 0;
+
+    uint64_t num_syms_off = start_preset.patch_config.kallsyms_num_syms_offset;
+    uint64_t names_off = start_preset.patch_config.kallsyms_names_offset;
+    uint64_t token_table_off = start_preset.patch_config.kallsyms_token_table_offset;
+    uint64_t token_index_off = start_preset.patch_config.kallsyms_token_index_offset;
+    uint64_t offsets_off = start_preset.patch_config.kallsyms_offsets_offset;
+
+    if (!num_syms_off || !names_off || !token_table_off || !token_index_off || !offsets_off) {
+        return 0;
+    }
+
+    uint32_t num_syms = *(uint32_t *)(kernel_va + num_syms_off);
+    const uint8_t *names = (const uint8_t *)(kernel_va + names_off);
+    const char *token_table = (const char *)(kernel_va + token_table_off);
+    const uint16_t *token_index = (const uint16_t *)(kernel_va + token_index_off);
+    const int32_t *offsets = (const int32_t *)(kernel_va + offsets_off);
+
+    uint32_t pos = 0;
+    char sym_name[256];
+
+    for (uint32_t i = 0; i < num_syms; i++) {
+        uint32_t len = names[pos++];
+        if (len > 0x7f) {
+            len = (len & 0x7f) | ((uint32_t)names[pos++] << 7);
+        }
+
+        int out_pos = 0;
+        for (uint32_t j = 0; j < len; j++) {
+            uint8_t tokidx = names[pos + j];
+            uint16_t toff = token_index[tokidx];
+            const char *tok = token_table + toff;
+            if (j == 0) tok++;
+            while (*tok && out_pos < (int)sizeof(sym_name) - 1) {
+                sym_name[out_pos++] = *tok++;
+            }
+        }
+        sym_name[out_pos] = '\0';
+        pos += len;
+
+        if (!kp_symbol_scan_strcmp(sym_name, name)) {
+            uint64_t addr = kernel_va + (uint32_t)offsets[i];
+            return addr;
+        }
+    }
+    return 0;
+}
+
+static int kp_builtin_kallsyms_on_each_symbol(
+    int (*fn)(void *data, const char *name, struct module *module, unsigned long addr), void *data)
+{
+    if (!fn) return 0;
+
+    uint64_t num_syms_off = start_preset.patch_config.kallsyms_num_syms_offset;
+    uint64_t names_off = start_preset.patch_config.kallsyms_names_offset;
+    uint64_t token_table_off = start_preset.patch_config.kallsyms_token_table_offset;
+    uint64_t token_index_off = start_preset.patch_config.kallsyms_token_index_offset;
+    uint64_t offsets_off = start_preset.patch_config.kallsyms_offsets_offset;
+
+    if (!num_syms_off || !names_off || !token_table_off || !token_index_off || !offsets_off) {
+        return 0;
+    }
+
+    uint32_t num_syms = *(uint32_t *)(kernel_va + num_syms_off);
+    const uint8_t *names = (const uint8_t *)(kernel_va + names_off);
+    const char *token_table = (const char *)(kernel_va + token_table_off);
+    const uint16_t *token_index = (const uint16_t *)(kernel_va + token_index_off);
+    const int32_t *offsets = (const int32_t *)(kernel_va + offsets_off);
+
+    uint32_t pos = 0;
+    char sym_name[256];
+
+    for (uint32_t i = 0; i < num_syms; i++) {
+        uint32_t len = names[pos++];
+        if (len > 0x7f) {
+            len = (len & 0x7f) | ((uint32_t)names[pos++] << 7);
+        }
+
+        int out_pos = 0;
+        for (uint32_t j = 0; j < len; j++) {
+            uint8_t tokidx = names[pos + j];
+            uint16_t toff = token_index[tokidx];
+            const char *tok = token_table + toff;
+            if (j == 0) tok++;
+            while (*tok && out_pos < (int)sizeof(sym_name) - 1) {
+                sym_name[out_pos++] = *tok++;
+            }
+        }
+        sym_name[out_pos] = '\0';
+        pos += len;
+
+        uint64_t addr = kernel_va + (uint32_t)offsets[i];
+        int ret = fn(data, sym_name, 0, addr);
+        if (ret) return ret;
+    }
+    return 0;
+}
+
 static unsigned long resolve_kallsyms_lookup_name_by_symbol_lookup_anchor()
 {
     return kp_resolve_symbol_by_lookup_anchor(kernel_va, kernel_size, start_preset.sprintf_offset,
@@ -516,6 +616,24 @@ static void prot_myself()
 // sched_init: the anchor functions (tcp_init_sock & friends) must be
 // restored before any of them can be called again, and the tail return
 // below in start() never executes the anchor bytes after this.
+static void restore_map_set_pte(uint64_t va, uint64_t *pte, uint64_t value, uint64_t pa_mask)
+{
+    if (!pte_valid_cont(*pte) && !pte_valid_cont(value)) {
+        *pte = value;
+        flush_tlb_kernel_page(va);
+        return;
+    }
+
+    uint64_t prot = value & ~pa_mask;
+    uint64_t *p = (uint64_t *)((uint64_t)pte & ~(sizeof(uint64_t) * CONT_PTES - 1));
+    for (int i = 0; i < CONT_PTES; i++, p++) {
+        *p = (*p & pa_mask) | prot;
+    }
+    *pte = value;
+    va &= CONT_PTE_MASK;
+    flush_tlb_kernel_range(va, va + CONT_PTES * page_size);
+}
+
 static int map_restored = 0;
 void restore_map()
 {
@@ -524,19 +642,30 @@ void restore_map()
 
     uint64_t start = kernel_va + start_preset.map_offset;
     uint64_t end = start + start_preset.map_backup_len;
+    uint64_t page_mask = ~(page_size - 1);
+    uint64_t pa_mask = (((1ul << (48 - page_shift)) - 1) << page_shift);
     log_boot("Restore: %llx, %llx\n", start, end);
 
-    for (uint64_t i = start; i < align_ceil(end, page_size); i += page_size) {
-        uint64_t *pte = pgtable_entry_kernel(i);
+    for (uint64_t page = start & page_mask; page < align_ceil(end, page_size); page += page_size) {
+        uint64_t *pte = pgtable_entry_kernel(page);
+        if (!pte) continue;
         uint64_t orig = *pte;
-        *pte = (orig | PTE_DBM) & ~PTE_RDONLY;
-        flush_tlb_kernel_page(i);
-        for (uint64_t j = i; j >= start && j < end && j < i + page_size; j += 8) {
-            *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
+        uint64_t rw = (orig | PTE_DBM) & ~PTE_RDONLY;
+        restore_map_set_pte(page, pte, rw, pa_mask);
+
+        uint64_t j_start = page > start ? page : start;
+        uint64_t j_end = (page + page_size) < end ? (page + page_size) : end;
+        uint64_t j = j_start;
+        for (; j + 4 <= j_end; j += 4) {
+            *(uint32_t *)j = *(uint32_t *)(start_preset.map_backup + (j - start));
         }
-        *pte = orig;
-        flush_tlb_kernel_page(i);
+        for (; j < j_end; j++) {
+            *(uint8_t *)j = *(uint8_t *)(start_preset.map_backup + (j - start));
+        }
+
+        restore_map_set_pte(page, pte, orig, pa_mask);
     }
+    flush_icache_range(start, end);
     flush_icache_all();
 }
 
@@ -631,13 +760,16 @@ static int start_init(uint64_t kimage_voff, uint64_t linear_voff)
     if (!kallsym_offset) {
         kallsym_offset = start_preset.kallsyms_lookup_name_offset;
     }
-    if (!kallsym_offset) {
-        log_kallsyms_lookup_name_unresolved();
-        return -1;
+
+    if (kallsym_offset) {
+        start_preset.kallsyms_lookup_name_offset = kallsym_offset;
+        kallsyms_lookup_name = (typeof(kallsyms_lookup_name))(kernel_va + kallsym_offset);
+    } else if (start_preset.patch_config.kallsyms_num_syms_offset) {
+        kallsyms_resolver = "kp_builtin";
+        kallsyms_lookup_name = kp_builtin_kallsyms_lookup_name;
+        kallsyms_on_each_symbol = kp_builtin_kallsyms_on_each_symbol;
     }
 
-    start_preset.kallsyms_lookup_name_offset = kallsym_offset;
-    kallsyms_lookup_name = (typeof(kallsyms_lookup_name))(kernel_va + kallsym_offset);
     if (!kallsyms_lookup_name) {
         log_kallsyms_lookup_name_unresolved();
         return -1;
@@ -675,7 +807,9 @@ static int start_init(uint64_t kimage_voff, uint64_t linear_voff)
 
     log_boot("KernelPatch link base: %llx, runtime base: %llx\n", link_base_addr, runtime_base_addr);
 
-    kallsyms_on_each_symbol = (typeof(kallsyms_on_each_symbol))kallsyms_lookup_name("kallsyms_on_each_symbol");
+    if (!kallsyms_on_each_symbol) {
+        kallsyms_on_each_symbol = (typeof(kallsyms_on_each_symbol))kallsyms_lookup_name("kallsyms_on_each_symbol");
+    }
     kernel_kallsyms_on_each_match_symbol =
         (typeof(kernel_kallsyms_on_each_match_symbol))kallsyms_lookup_name("kallsyms_on_each_match_symbol");
 
@@ -697,7 +831,7 @@ static int start_init(uint64_t kimage_voff, uint64_t linear_voff)
 
     uint64_t ttbr1_el1;
     asm volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1_el1));
-    uint64_t baddr = ttbr1_el1 & 0xFFFFFFFFFFFE;
+    uint64_t baddr = ttbr1_el1 & 0x0000FFFFFFFFFFFFULL;
     uint64_t page_size_mask = ~(page_size - 1);
     pgd_pa = baddr & page_size_mask;
     pgd_va = phys_to_virt(pgd_pa);
@@ -715,16 +849,20 @@ int __attribute__((section(".start.text"))) __noinline start(uint64_t kimage_vof
     ((uint64_t *)boot_log)[1] = kimage_voff;
     ((uint64_t *)boot_log)[2] = linear_voff;
     rc = start_init(kimage_voff, linear_voff);
-    if (rc) return rc;
-    prot_myself();
-    // restore the map anchor (the sacrificed tcp_init_sock & friends) as
-    // soon as KP's regions are up; the tail return below never executes
-    // the anchor bytes again, so this is safe for every kernel
-    restore_map();
-    log_regs();
-    predata_init();
-    symbol_init();
-    rc = patch();
+    if (!rc) {
+        prot_myself();
+        // restore the map anchor (the sacrificed tcp_init_sock & friends) as
+        // soon as KP's regions are up; the tail return below never executes
+        // the anchor bytes again, so this is safe for every kernel
+        restore_map();
+        log_regs();
+        predata_init();
+        symbol_init();
+        rc = patch();
+    } else {
+        restore_map();
+        return rc;
+    }
     // Return to the kernel's paging_init caller directly, restoring
     // _paging_init's callee-saved registers from its frame: [our x29] = its
     // x29 (P); its saved x19-x28 at P+16..P+88; the caller's frame pointer

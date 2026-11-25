@@ -667,7 +667,7 @@ void predata_init()
     // paging_init hook where the console/page tables aren't ready; a data
     // abort there panics with no kmsg.
 
-    for (uintptr_t addr = (uint64_t)patch_config; addr < (uintptr_t)patch_config + PATCH_CONFIG_LEN;
+    for (uintptr_t addr = (uint64_t)patch_config; addr < (uintptr_t)&patch_config->patch_su_config;
          addr += sizeof(uintptr_t)) {
         uintptr_t *p = (uintptr_t *)addr;
         if (*p) *p += kernel_va;

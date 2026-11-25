@@ -5,6 +5,7 @@
 
 #include "symbol.h"
 #include "common.h"
+#include "insn.h"
 
 struct on_each_symbol_struct
 {
@@ -235,7 +236,76 @@ void select_map_area(kallsym_t *kallsym, char *image_buf, int imglen, int32_t *m
 #undef PAC_PATTERN
 }
 
-int fillin_map_symbol(kallsym_t *kallsym, char *img_buf, map_symbol_t *symbol, int32_t target_is_be)
+int32_t find_memstart_addr_offset(kallsym_t *kallsym, char *img_buf, int imglen)
+{
+    int32_t off = try_get_symbol_offset_zero(kallsym, img_buf, "memstart_addr");
+    if (off > 0) return off;
+
+    int32_t init_off = try_get_symbol_offset_zero(kallsym, img_buf, "arm64_memblock_init");
+    if (init_off > 0 && init_off + 0x100 <= imglen) {
+        for (int i = init_off; i < init_off + 0x100; i += 4) {
+            uint32_t insn = *(uint32_t *)(img_buf + i);
+            // and xd, xn, #0xffffffffc0000000 (round_down to 1GB)
+            if ((insn & 0xfffffc00) == 0x92628400) {
+                for (int k = i + 4; k < i + 16 && k + 4 <= imglen; k += 4) {
+                    uint32_t next_insn = *(uint32_t *)(img_buf + k);
+                    // str xt, [xRn, #offset] (64-bit unsigned imm str: opc=00, size=11, 11100101)
+                    if ((next_insn & 0xffc00000) == 0xf9000000) {
+                        int rn = (next_insn >> 5) & 0x1f;
+                        int offset = ((next_insn >> 10) & 0xfff) << 3;
+                        // search backward for adrp to rn
+                        for (int j = k - 4; j >= init_off && j >= k - 64; j -= 4) {
+                            uint32_t prev = *(uint32_t *)(img_buf + j);
+                            if (aarch64_insn_is_adrp(prev) && (prev & 0x1f) == rn) {
+                                int32_t adrp_off = aarch64_insn_adrp_get_offset(prev);
+                                int32_t pc_page = j & ~0xfff;
+                                int32_t target = pc_page + adrp_off + offset;
+                                if (target > 0 && target < imglen) {
+                                    tools_logi("found memstart_addr via arm64_memblock_init at offset 0x%08x\n", target);
+                                    return target;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    int32_t ro_off = try_get_symbol_offset_zero(kallsym, img_buf, "mark_linear_text_alias_ro");
+    if (ro_off > 0 && ro_off + 0x60 <= imglen) {
+        for (int i = ro_off; i < ro_off + 0x60; i += 4) {
+            uint32_t insn = *(uint32_t *)(img_buf + i);
+            // orr xd, xn, #0xffffffc000000000 (PAGE_OFFSET for 39-bit VA: 0xb25a6400 mask)
+            if ((insn & 0xfffffc00) == 0xb25a6400) {
+                // look backward for ldr xt, [xRn, #offset]
+                for (int k = i - 4; k >= ro_off && k >= i - 20; k -= 4) {
+                    uint32_t ldr_insn = *(uint32_t *)(img_buf + k);
+                    if ((ldr_insn & 0xffc00000) == 0xf9400000) { // 64-bit LDR imm
+                        int rn = (ldr_insn >> 5) & 0x1f;
+                        int offset = ((ldr_insn >> 10) & 0xfff) << 3;
+                        for (int j = k - 4; j >= ro_off && j >= k - 32; j -= 4) {
+                            uint32_t prev = *(uint32_t *)(img_buf + j);
+                            if (aarch64_insn_is_adrp(prev) && (prev & 0x1f) == rn) {
+                                int32_t adrp_off = aarch64_insn_adrp_get_offset(prev);
+                                int32_t pc_page = j & ~0xfff;
+                                int32_t target = pc_page + adrp_off + offset;
+                                if (target > 0 && target < imglen) {
+                                    tools_logi("found memstart_addr via mark_linear_text_alias_ro at offset 0x%08x\n", target);
+                                    return target;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0;
+}
+
+int fillin_map_symbol(kallsym_t *kallsym, char *img_buf, int imglen, map_symbol_t *symbol, int32_t target_is_be)
 {
     memset(symbol, 0, sizeof(*symbol));
     symbol->memblock_reserve_relo = try_get_symbol_offset_zero(kallsym, img_buf, "memblock_reserve");
@@ -252,9 +322,19 @@ int fillin_map_symbol(kallsym_t *kallsym, char *img_buf, map_symbol_t *symbol, i
         symbol->memblock_phys_alloc_type = MAP_SYM_MEMBLOCK_PHYS_ALLOC_TRY_NID;
     }
 
-    symbol->memblock_virt_alloc_relo = get_symbol_offset_zero(kallsym, img_buf, "memblock_virt_alloc_try_nid");
-    if (symbol->memblock_virt_alloc_relo) {
-        symbol->memblock_virt_alloc_type = MAP_SYM_MEMBLOCK_VIRT_ALLOC_TRY_NID;
+    int32_t memstart_off = find_memstart_addr_offset(kallsym, img_buf, imglen);
+    if (memstart_off > 0) {
+        symbol->memblock_virt_alloc_relo = memstart_off;
+        symbol->memblock_virt_alloc_type = MAP_SYM_MEMBLOCK_VIRT_ALLOC_MEMSTART;
+        tools_logi("use memstart_addr (offset 0x%08x) for linear_voffset\n", memstart_off);
+    } else {
+        symbol->memblock_virt_alloc_relo = get_symbol_offset_zero(kallsym, img_buf, "memblock_virt_alloc_try_nid_nopanic");
+        if (!symbol->memblock_virt_alloc_relo) {
+            symbol->memblock_virt_alloc_relo = get_symbol_offset_zero(kallsym, img_buf, "memblock_virt_alloc_try_nid");
+        }
+        if (symbol->memblock_virt_alloc_relo) {
+            symbol->memblock_virt_alloc_type = MAP_SYM_MEMBLOCK_VIRT_ALLOC_TRY_NID;
+        }
     }
 
     uint64_t memblock_alloc_try_nid = get_symbol_offset_zero(kallsym, img_buf, "memblock_alloc_try_nid");
@@ -296,6 +376,55 @@ static int get_cand_arr_symbol_offset_zero(kallsym_t *kallsym, char *img_buf, ch
     return offset;
 }
 
+static int32_t find_syscall_table_offset(kallsym_t *kallsym, char *img_buf, int imglen, const char *sym_name,
+                                         const char *func1, const char *func2)
+{
+    int32_t off = try_get_symbol_offset_zero(kallsym, img_buf, (char *)sym_name);
+    if (off > 0) return off;
+
+    const char *funcs[2] = { func1, func2 };
+    for (int f = 0; f < 2; f++) {
+        if (!funcs[f]) continue;
+        int32_t func_off = try_get_symbol_offset_zero(kallsym, img_buf, (char *)funcs[f]);
+        if (func_off <= 0 || func_off + 4 > imglen) continue;
+
+        for (int32_t cur = func_off; cur < func_off + 0x100 && cur + 4 <= imglen; cur += 4) {
+            uint32_t insn = *(const uint32_t *)(img_buf + cur);
+            if (!aarch64_insn_is_adrp(insn)) continue;
+
+            int rd = aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RD, insn);
+            int64_t cand = ((int64_t)cur & ~0xfffLL) + (int64_t)aarch64_insn_adrp_get_offset(insn);
+
+            int32_t j = cur + 4;
+            for (int step = 0; step < 32 && j > 0 && j + 4 <= imglen; step++) {
+                uint32_t next = *(const uint32_t *)(img_buf + j);
+                if (aarch64_insn_is_b(next)) {
+                    int64_t next_j = (int64_t)j + aarch64_get_branch_offset(next);
+                    if (next_j <= 0 || next_j + 4 > imglen) break;
+                    j = (int32_t)next_j;
+                    continue;
+                }
+                if (aarch64_insn_is_adrp(next) && aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RD, next) == rd) {
+                    break;
+                }
+                if (aarch64_insn_is_add_imm(next) && (next & 0x80000000u) &&
+                    aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RD, next) == rd &&
+                    aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RN, next) == rd) {
+                    uint64_t imm12 = aarch64_insn_decode_immediate(AARCH64_INSN_IMM_12, next);
+                    if ((next >> 22) & 1) imm12 <<= 12;
+                    cand += (int64_t)imm12;
+                } else if ((next & 0xffe05c00u) == 0xf8605800u &&
+                           aarch64_insn_decode_register(AARCH64_INSN_REGTYPE_RN, next) == rd) {
+                    if (cand > 0 && cand + 8 <= imglen) return (int32_t)cand;
+                    break;
+                }
+                j += 4;
+            }
+        }
+    }
+    return 0;
+}
+
 int fillin_patch_config(kallsym_t *kallsym, char *img_buf, int imglen, patch_config_t *symbol, int32_t target_is_be,
                         bool is_android)
 {
@@ -335,6 +464,30 @@ int fillin_patch_config(kallsym_t *kallsym, char *img_buf, int imglen, patch_con
     symbol->slow_avc_audit = try_get_symbol_offset_zero(kallsym, img_buf, "slow_avc_audit");
 
     symbol->input_handle_event = try_get_symbol_offset_zero(kallsym, img_buf, "input_handle_event");
+
+    symbol->sys_call_table =
+        find_syscall_table_offset(kallsym, img_buf, imglen, "sys_call_table", "el0_svc", "el0_svc_naked");
+    if (!symbol->sys_call_table) {
+        tools_logw("no symbol sys_call_table\n");
+    } else {
+        tools_logi("sys_call_table offset: 0x%llx\n", (unsigned long long)symbol->sys_call_table);
+    }
+
+    symbol->compat_sys_call_table =
+        find_syscall_table_offset(kallsym, img_buf, imglen, "compat_sys_call_table", "el0_svc_compat", NULL);
+    if (!symbol->compat_sys_call_table) {
+        tools_logw("no symbol compat_sys_call_table\n");
+    } else {
+        tools_logi("compat_sys_call_table offset: 0x%llx\n", (unsigned long long)symbol->compat_sys_call_table);
+    }
+
+    symbol->kallsyms_num_syms_offset = kallsym->kallsyms_num_syms_offset;
+    symbol->kallsyms_names_offset = kallsym->kallsyms_names_offset;
+    symbol->kallsyms_token_table_offset = kallsym->kallsyms_token_table_offset;
+    symbol->kallsyms_token_index_offset = kallsym->kallsyms_token_index_offset;
+    symbol->kallsyms_offsets_offset = kallsym->has_relative_base ? kallsym->kallsyms_offsets_offset : kallsym->kallsyms_addresses_offset;
+    // Runtime symbols on KASLR kernels resolve from kernel_va, not the unslid static base.
+    symbol->kallsyms_relative_base = 0;
 
     if ((is_be() ^ target_is_be)) {
         for (int64_t *pos = (int64_t *)symbol; pos <= (int64_t *)symbol; pos++) {

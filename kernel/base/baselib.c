@@ -358,3 +358,77 @@ void *memset(void *s, int c, size_t n) {
     }
     return s;
 }
+
+#ifndef EINVAL
+#define EINVAL 22
+#endif
+#ifndef ERANGE
+#define ERANGE 34
+#endif
+
+static int lib_digit_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int lib_kstrtoull(const char *s, unsigned int base, unsigned long long *res)
+{
+    if (!s || !res) return -EINVAL;
+    if (*s == '+') s++;
+    if (base == 0) {
+        if (s[0] == '0') {
+            if ((s[1] == 'x' || s[1] == 'X') && lib_digit_val((unsigned char)s[2]) >= 0) {
+                base = 16;
+                s += 2;
+            } else {
+                base = 8;
+            }
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+    }
+    if (base < 2 || base > 16) return -EINVAL;
+
+    unsigned long long acc = 0;
+    int digits = 0;
+    while (*s && !(*s == '\n' && !s[1])) {
+        int v = lib_digit_val((unsigned char)*s);
+        if (v < 0 || (unsigned int)v >= base) return -EINVAL;
+        if (acc > (~0ULL - (unsigned int)v) / base) return -ERANGE;
+        acc = acc * base + (unsigned int)v;
+        s++;
+        digits++;
+    }
+    if (!digits) return -EINVAL;
+    *res = acc;
+    return 0;
+}
+
+int lib_kstrtoll(const char *s, unsigned int base, long long *res)
+{
+    if (!s || !res) return -EINVAL;
+    int neg = 0;
+    if (*s == '-') {
+        neg = 1;
+        s++;
+    } else if (*s == '+') {
+        s++;
+    }
+    unsigned long long tmp = 0;
+    int rc = lib_kstrtoull(s, base, &tmp);
+    if (rc) return rc;
+    unsigned long long max_pos = (unsigned long long)(~0ULL >> 1);
+    if (neg) {
+        if (tmp > max_pos + 1ULL) return -ERANGE;
+        *res = tmp == max_pos + 1ULL ? (long long)(max_pos + 1ULL) : -(long long)tmp;
+    } else {
+        if (tmp > max_pos) return -ERANGE;
+        *res = (long long)tmp;
+    }
+    return 0;
+}

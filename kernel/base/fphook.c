@@ -206,6 +206,7 @@ static hook_err_t hook_chain_prepare(uint32_t *transit, int32_t argno)
     for (int i = 0; i < transit_num; i++) {
         transit[i + 6] = ((uint32_t *)transit_start)[i];
     }
+    flush_icache_range((unsigned long)transit, (unsigned long)(transit + transit_num + 6));
     return HOOK_NO_ERR;
 }
 

@@ -5,6 +5,7 @@
 #include <ksyms.h>
 #include <common.h>
 #include <uapi/asm-generic/fcntl.h>
+#include <uapi/asm-generic/errno-base.h>
 #include <uapi/linux/fs.h>
 
 #define MAY_EXEC 0x00000001
@@ -244,6 +245,7 @@ extern void kfunc_def(putname)(struct filename *name);
 extern void kfunc_def(final_putname)(struct filename *name);
 
 extern loff_t kfunc_def(vfs_llseek)(struct file *file, loff_t offset, int whence);
+extern loff_t kfunc_def(default_llseek)(struct file *file, loff_t offset, int whence);
 
 //
 
@@ -354,7 +356,10 @@ static inline struct filename *getname_kernel(const char *filename)
 
 static inline loff_t vfs_llseek(struct file *file, loff_t offset, int whence)
 {
-    kfunc_direct_call(vfs_llseek, file, offset, whence);
+    kfunc_call(vfs_llseek, file, offset, whence);
+    kfunc_call(default_llseek, file, offset, whence);
+    kfunc_not_found();
+    return -ESPIPE;
 }
 
 /* Directory iteration context.

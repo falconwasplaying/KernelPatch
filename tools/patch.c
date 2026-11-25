@@ -865,7 +865,7 @@ int patch_update_img_buf(const char *kimg, int kimg_len, const char *kpimg_path,
     }
 
     // map symbol
-    fillin_map_symbol(&kallsym, kallsym_kimg, &setup->map_symbol, kinfo->is_be);
+    fillin_map_symbol(&kallsym, kallsym_kimg, ori_kimg_len, &setup->map_symbol, kinfo->is_be);
 
     // header backup
     memcpy(setup->header_backup, kallsym_kimg, sizeof(setup->header_backup));

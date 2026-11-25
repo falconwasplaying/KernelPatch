@@ -169,10 +169,9 @@ int patch()
     unsigned long panic_addr = patch_config->panic;
     logkd("panic addr: %llx\n", panic_addr);
     if (panic_addr) {
-        rc = hook_wrap12((void *)panic_addr, before_panic, 0, 0);
-        log_boot("hook panic rc: %d\n", rc);
+        hook_err_t panic_rc = hook_wrap12((void *)panic_addr, before_panic, 0, 0);
+        log_boot("hook panic rc: %d\n", panic_rc);
     }
-    if (rc) return rc;
 
     extra_event_init(EXTRA_EVENT_PAGING_INIT);
 

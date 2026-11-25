@@ -4,6 +4,7 @@
 #include <ktypes.h>
 #include <linux/capability.h>
 #include <ksyms.h>
+#include <uapi/asm-generic/errno-base.h>
 
 typedef struct
 {
@@ -382,6 +383,8 @@ extern int kfunc_def(security_netlink_send)(struct sock *sk, struct sk_buff *skb
 extern int kfunc_def(security_ismaclabel)(const char *name);
 extern int kfunc_def(security_secid_to_secctx)(u32 secid, char **secdata, u32 *seclen);
 extern int kfunc_def(security_secctx_to_secid)(const char *secdata, u32 seclen, u32 *secid);
+extern int kfunc_def(selinux_secid_to_secctx)(u32 secid, char **secdata, u32 *seclen);
+extern int kfunc_def(selinux_secctx_to_secid)(const char *secdata, u32 seclen, u32 *secid);
 extern void kfunc_def(security_release_secctx)(char *secdata, u32 seclen);
 extern void kfunc_def(security_inode_invalidate_secctx)(struct inode *inode);
 extern int kfunc_def(security_inode_notifysecctx)(struct inode *inode, void *ctx, u32 ctxlen);
@@ -633,12 +636,18 @@ static inline void security_task_getsecid(struct task_struct *task, u32 *secid)
 
 static inline int security_secctx_to_secid(const char *secdata, u32 seclen, u32 *secid)
 {
-    kfunc_direct_call(security_secctx_to_secid, secdata, seclen, secid);
+    kfunc_call(security_secctx_to_secid, secdata, seclen, secid);
+    kfunc_call(selinux_secctx_to_secid, secdata, seclen, secid);
+    kfunc_not_found();
+    return -ENOENT;
 }
 
 static inline int security_secid_to_secctx(u32 secid, char **secdata, u32 *seclen)
 {
-    kfunc_direct_call(security_secid_to_secctx, secid, secdata, seclen);
+    kfunc_call(security_secid_to_secctx, secid, secdata, seclen);
+    kfunc_call(selinux_secid_to_secctx, secid, secdata, seclen);
+    kfunc_not_found();
+    return -ENOENT;
 }
 
 static inline void security_release_secctx(char *secdata, u32 seclen)

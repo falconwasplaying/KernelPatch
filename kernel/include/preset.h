@@ -42,6 +42,7 @@
 
 #define MAP_SYM_MEMBLOCK_VIRT_ALLOC_TRY_NID 1
 #define MAP_SYM_MEMBLOCK_VIRT_ALLOC_FROM_ALLOC_TRY_NID 2
+#define MAP_SYM_MEMBLOCK_VIRT_ALLOC_MEMSTART 3
 
 #define PATCH_CONFIG_LEN (512)
 
@@ -139,8 +140,17 @@ struct patch_config
             uint64_t avc_denied;
             uint64_t slow_avc_audit;
             uint64_t input_handle_event;
+            uint64_t sys_call_table;
+            uint64_t compat_sys_call_table;
 
             uint8_t patch_su_config;
+
+            uint64_t kallsyms_num_syms_offset;
+            uint64_t kallsyms_names_offset;
+            uint64_t kallsyms_token_table_offset;
+            uint64_t kallsyms_token_index_offset;
+            uint64_t kallsyms_offsets_offset;
+            uint64_t kallsyms_relative_base;
         };
         char _cap[PATCH_CONFIG_LEN];
     };

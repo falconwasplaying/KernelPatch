@@ -46,6 +46,7 @@ struct cred *kfunc_def(prepare_kernel_cred)(struct task_struct *) = 0;
 int kfunc_def(change_create_files_as)(struct cred *, struct inode *) = 0;
 int kfunc_def(set_security_override)(struct cred *, u32) = 0;
 int kfunc_def(set_security_override_from_ctx)(struct cred *, const char *) = 0;
+int kfunc_def(selinux_kernel_act_as)(struct cred *, u32) = 0;
 int kfunc_def(set_create_files_as)(struct cred *, struct inode *) = 0;
 int kfunc_def(cred_fscmp)(const struct cred *, const struct cred *) = 0;
 void kfunc_def(cred_init)(void) = 0;
@@ -71,6 +72,7 @@ void _linux_kernel_cred_sym_match(const char *name, unsigned long addr)
     // kfunc_match(change_create_files_as, name, addr);
     kfunc_match(set_security_override, name, addr);
     kfunc_match(set_security_override_from_ctx, name, addr);
+    kfunc_match(selinux_kernel_act_as, name, addr);
     // kfunc_match(set_create_files_as, name, addr);
     // kfunc_match(cred_fscmp, name, addr);
     // kfunc_match(cred_init, name, addr);
@@ -452,6 +454,7 @@ void kfunc_def(putname)(struct filename *name) = 0;
 void kfunc_def(final_putname)(struct filename *name) = 0;
 
 loff_t kfunc_def(vfs_llseek)(struct file *file, loff_t offset, int whence) = 0;
+loff_t kfunc_def(default_llseek)(struct file *file, loff_t offset, int whence) = 0;
 int kfunc_def(iterate_dir)(struct file *, struct dir_context *) = 0;
 
 static void _linux_fs_sym_match(const char *name, unsigned long addr)
@@ -473,6 +476,7 @@ static void _linux_fs_sym_match(const char *name, unsigned long addr)
     kfunc_match(putname, name, addr);
     // kfunc_match(final_putname, name, addr);
     kfunc_match(vfs_llseek, name, addr);
+    kfunc_match(default_llseek, name, addr);
     kfunc_match(iterate_dir, name, addr);
 }
 
@@ -686,6 +690,8 @@ int kfunc_def(cap_task_setnice)(struct task_struct *p, int nice) = 0;
 int kfunc_def(cap_vm_enough_memory)(struct mm_struct *mm, long pages) = 0;
 // int kfunc_def(security_secid_to_secctx)(u32 secid, char **secdata, u32 *seclen) = 0;
 int kfunc_def(security_secctx_to_secid)(const char *secdata, u32 seclen, u32 *secid) = 0;
+int kfunc_def(selinux_secid_to_secctx)(u32 secid, char **secdata, u32 *seclen) = 0;
+int kfunc_def(selinux_secctx_to_secid)(const char *secdata, u32 seclen, u32 *secid) = 0;
 
 kernel_cap_t full_cap = { 0 };
 
@@ -712,6 +718,8 @@ static void _linux_security_commoncap_sym_match(const char *name, unsigned long 
     // kfunc_match(cap_task_setnice, name, addr);
     // kfunc_match(security_secid_to_secctx, name, addr);
     kfunc_match(security_secctx_to_secid, name, addr);
+    kfunc_match(selinux_secid_to_secctx, name, addr);
+    kfunc_match(selinux_secctx_to_secid, name, addr);
 }
 
 #include <linux/seccomp.h>

@@ -36,5 +36,8 @@ char *lib_strpbrk(const char *s1, const char *s2);
 char *lib_strrchr(const char *s, int c);
 char *lib_strsep(char **stringp, const char *delim);
 size_t lib_strspn(const char *s1, const char *s2);
+char *lib_strstr(const char *haystack, const char *needle);
+int lib_kstrtoull(const char *s, unsigned int base, unsigned long long *res);
+int lib_kstrtoll(const char *s, unsigned int base, long long *res);
 
 #endif

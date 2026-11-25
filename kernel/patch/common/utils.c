@@ -22,7 +22,18 @@ extern int kfunc_def(xt_data_to_user)(void __user *dst, const void *src, int use
 
 static inline int compat_xt_data_copy_to_user(void __user *dst, const void *src, int size)
 {
-    kfunc_direct_call(xt_data_to_user, dst, src, size, size, size);
+    if (!kfunc(xt_data_to_user) || size < 0) return -22;
+    char kbuf[256];
+    int off = 0;
+    while (off < size) {
+        int chunk = size - off;
+        if (chunk > (int)sizeof(kbuf)) chunk = (int)sizeof(kbuf);
+        memcpy(kbuf, (const char *)src + off, chunk);
+        int rc = kfunc(xt_data_to_user)((void __user *)((char *)dst + off), kbuf, chunk, chunk, chunk);
+        if (rc) return rc;
+        off += chunk;
+    }
+    return 0;
 }
 
 extern int kfunc_def(bits_to_user)(unsigned long *bits, unsigned int maxbit, unsigned int maxlen, void __user *p,
@@ -81,14 +92,14 @@ int __must_check compat_copy_to_user(void __user *to, const void *from, int n)
         if (!cplen) cplen = n;
     } else if (kfunc(seq_buf_to_user)) {
         cplen = seq_buf_copy_to_user(to, from, n);
-    } else if (kfunc(bits_to_user)) {
-        // bits_to_user, str_to_user
-        cplen = compat_bits_copy_to_user(to, from, n);
     } else if (kfunc(trace_seq_to_user)) {
         cplen = trace_seq_copy_to_user(to, from, n);
     } else if(kfunc(xt_data_to_user)) {
         cplen = compat_xt_data_copy_to_user(to, from, n);
         if (!cplen) cplen = n;
+    } else if (kfunc(bits_to_user)) {
+        // bits_to_user, str_to_user
+        cplen = compat_bits_copy_to_user(to, from, n);
     } else {
         logke("no compat_copy_to_user\n");
         // copy_arg_to_user,
@@ -132,14 +143,11 @@ struct pt_regs *_task_pt_reg(struct task_struct *task)
     if (pt_regs_offset > 0) {
         addr -= pt_regs_offset;
     } else {
-#ifndef ANDROID
         if (kver < VERSION(4, 4, 19)) {
             addr -= sizeof(struct pt_regs_lt4419); // 0x120
         } else if (kver < VERSION(4, 14, 0)) {
             addr -= sizeof(struct pt_regs_lt4140); // 0x130
-        } else
-#endif
-            if (kver < VERSION(5, 10, 0)) {
+        } else if (kver < VERSION(5, 10, 0)) {
             addr -= sizeof(struct pt_regs_lt5100); // 0x140
         } else {
             addr -= sizeof(struct pt_regs); // 0x150

@@ -3,6 +3,9 @@
 
 #include <ktypes.h>
 #include <ksyms.h>
+#include <baselib.h>
+#include <linux/security.h>
+#include <uapi/asm-generic/errno-base.h>
 
 struct cred; // __randomize_layout
 struct inode;
@@ -90,6 +93,7 @@ extern struct cred *kfunc_def(prepare_kernel_cred)(struct task_struct *daemon);
 extern int kfunc_def(change_create_files_as)(struct cred *cred, struct inode *inode);
 extern int kfunc_def(set_security_override)(struct cred *a, u32 secid);
 extern int kfunc_def(set_security_override_from_ctx)(struct cred *new, const char *secctx);
+extern int kfunc_def(selinux_kernel_act_as)(struct cred *new, u32 secid);
 extern int kfunc_def(set_create_files_as)(struct cred *new, struct inode *inode);
 extern int kfunc_def(cred_fscmp)(const struct cred *a, const struct cred *b);
 extern void kfunc_def(cred_init)(void);
@@ -157,12 +161,20 @@ static inline struct cred *prepare_kernel_cred(struct task_struct *daemon)
 
 static inline int set_security_override(struct cred *new, u32 secid)
 {
-    kfunc_direct_call(set_security_override, new, secid);
+    kfunc_call(set_security_override, new, secid);
+    kfunc_call(selinux_kernel_act_as, new, secid);
+    kfunc_not_found();
+    return -ENOENT;
 }
 
 static inline int set_security_override_from_ctx(struct cred *new, const char *secctx)
 {
-    kfunc_direct_call(set_security_override_from_ctx, new, secctx);
+    kfunc_call(set_security_override_from_ctx, new, secctx);
+    if (!secctx) return -EINVAL;
+    u32 secid = 0;
+    int rc = security_secctx_to_secid(secctx, lib_strlen(secctx), &secid);
+    if (rc < 0) return rc;
+    return set_security_override(new, secid);
 }
 
 static inline int cred_fscmp(const struct cred *a, const struct cred *b)

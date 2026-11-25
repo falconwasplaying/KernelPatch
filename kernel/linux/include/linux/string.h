@@ -66,6 +66,8 @@ extern void *kfunc_def(memchr_inv)(const void *start, int c, size_t bytes);
 extern char *kfunc_def(strreplace)(char *s, char old, char new);
 extern void kfunc_def(fortify_panic)(const char *name);
 
+#include <baselib.h>
+
 extern int kfunc_def(kstrtoull)(const char *s, unsigned int base, unsigned long long *res);
 extern int kfunc_def(kstrtoll)(const char *s, unsigned int base, long long *res);
 
@@ -126,27 +128,39 @@ static inline int kstrtobool(const char *s, bool *res)
 
 static inline int strncasecmp(const char *s1, const char *s2, size_t len)
 {
-    kfunc_direct_call(strncasecmp, s1, s2, len);
+    kfunc_call(strncasecmp, s1, s2, len);
+    return lib_strncasecmp(s1, s2, len);
 }
 
 static inline int strcasecmp(const char *s1, const char *s2)
 {
-    kfunc_direct_call(strcasecmp, s1, s2);
+    kfunc_call(strcasecmp, s1, s2);
+    return lib_strcasecmp(s1, s2);
 }
 
 static inline char *strcpy(char *dest, const char *src)
 {
-    kfunc_direct_call(strcpy, dest, src);
+    kfunc_call(strcpy, dest, src);
+    return lib_strcpy(dest, src);
 }
 
 static inline char *strncpy(char *dest, const char *src, size_t count)
 {
-    kfunc_direct_call(strncpy, dest, src, count);
+    kfunc_call(strncpy, dest, src, count);
+    char *q = dest;
+    while (count && (*q = *src)) {
+        q++;
+        src++;
+        count--;
+    }
+    while (count--) *q++ = '\0';
+    return dest;
 }
 
 static inline size_t strlcpy(char *dest, const char *src, size_t size)
 {
-    kfunc_direct_call(strlcpy, dest, src, size);
+    kfunc_call(strlcpy, dest, src, size);
+    return lib_strlcpy(dest, src, size);
 }
 
 static inline ssize_t strscpy(char *dest, const char *src, size_t count)
@@ -166,12 +180,21 @@ static inline char *stpcpy(char *__restrict__ dest, const char *__restrict__ src
 
 static inline char *strcat(char *dest, const char *src)
 {
-    kfunc_direct_call(strcat, dest, src);
+    kfunc_call(strcat, dest, src);
+    return lib_strcat(dest, src);
 }
 
 static inline char *strncat(char *dest, const char *src, size_t count)
 {
-    kfunc_direct_call(strncat, dest, src, count);
+    kfunc_call(strncat, dest, src, count);
+    char *q = lib_strchr(dest, '\0');
+    size_t i = 0;
+    while (i < count && src[i]) {
+        q[i] = src[i];
+        i++;
+    }
+    q[i] = '\0';
+    return dest;
 }
 
 static inline size_t strlcat(char *dest, const char *src, size_t count)
@@ -181,17 +204,20 @@ static inline size_t strlcat(char *dest, const char *src, size_t count)
 
 static inline int strcmp(const char *cs, const char *ct)
 {
-    kfunc_direct_call(strcmp, cs, ct);
+    kfunc_call(strcmp, cs, ct);
+    return lib_strcmp(cs, ct);
 }
 
 static inline int strncmp(const char *cs, const char *ct, size_t count)
 {
-    kfunc_direct_call(strncmp, cs, ct, count);
+    kfunc_call(strncmp, cs, ct, count);
+    return lib_strncmp(cs, ct, count);
 }
 
 static inline char *strchr(const char *s, int c)
 {
-    kfunc_direct_call(strchr, s, c);
+    kfunc_call(strchr, s, c);
+    return lib_strchr(s, c);
 }
 
 static inline char *strchrnul(const char *s, int c)
@@ -206,7 +232,8 @@ static inline char *strnchrnul(const char *s, size_t count, int c)
 
 static inline char *strrchr(const char *s, int c)
 {
-    kfunc_direct_call(strrchr, s, c);
+    kfunc_call(strrchr, s, c);
+    return lib_strrchr(s, c);
 }
 
 static inline char *strnchr(const char *s, size_t count, int c)
@@ -226,17 +253,20 @@ static inline char *strim(char *s)
 
 static inline size_t strlen(const char *s)
 {
-    kfunc_direct_call(strlen, s);
+    kfunc_call(strlen, s);
+    return lib_strlen(s);
 }
 
 static inline size_t strnlen(const char *s, size_t count)
 {
-    kfunc_direct_call(strnlen, s, count);
+    kfunc_call(strnlen, s, count);
+    return lib_strnlen(s, count);
 }
 
 static inline size_t strspn(const char *s, const char *accept)
 {
-    kfunc_direct_call(strspn, s, accept);
+    kfunc_call(strspn, s, accept);
+    return lib_strspn(s, accept);
 }
 
 static inline size_t strcspn(const char *s, const char *reject)
@@ -246,12 +276,14 @@ static inline size_t strcspn(const char *s, const char *reject)
 
 static inline char *strpbrk(const char *cs, const char *ct)
 {
-    kfunc_direct_call(strpbrk, cs, ct);
+    kfunc_call(strpbrk, cs, ct);
+    return lib_strpbrk(cs, ct);
 }
 
 static inline char *strsep(char **s, const char *ct)
 {
-    kfunc_direct_call(strsep, s, ct);
+    kfunc_call(strsep, s, ct);
+    return lib_strsep(s, ct);
 }
 
 static inline bool sysfs_streq(const char *s1, const char *s2)
@@ -271,7 +303,8 @@ static inline int __sysfs_match_string(const char *const *array, size_t n, const
 
 static inline void *memset(void *s, int c, size_t count)
 {
-    kfunc_direct_call(memset, s, c, count);
+    kfunc_call(memset, s, c, count);
+    return lib_memset(s, c, count);
 }
 
 static inline void *memset16(uint16_t *s, uint16_t v, size_t count)
@@ -291,17 +324,20 @@ static inline void *memset64(uint64_t *s, uint64_t v, size_t count)
 
 static inline void *memcpy(void *dest, const void *src, size_t count)
 {
-    kfunc_direct_call(memcpy, dest, src, count);
+    kfunc_call(memcpy, dest, src, count);
+    return lib_memcpy(dest, src, count);
 }
 
 static inline void *memmove(void *dest, const void *src, size_t count)
 {
-    kfunc_direct_call(memmove, dest, src, count);
+    kfunc_call(memmove, dest, src, count);
+    return lib_memmove(dest, src, count);
 }
 
 static inline int memcmp(const void *cs, const void *ct, size_t count)
 {
-    kfunc_direct_call(memcmp, cs, ct, count);
+    kfunc_call(memcmp, cs, ct, count);
+    return lib_memcmp(cs, ct, count);
 }
 
 static inline int bcmp(const void *a, const void *b, size_t len)
@@ -316,7 +352,8 @@ static inline void *memscan(void *addr, int c, size_t size)
 
 static inline char *strstr(const char *s1, const char *s2)
 {
-    kfunc_direct_call(strstr, s1, s2);
+    kfunc_call(strstr, s1, s2);
+    return lib_strstr(s1, s2);
 }
 
 static inline char *strnstr(const char *s1, const char *s2, size_t len)
@@ -326,7 +363,8 @@ static inline char *strnstr(const char *s1, const char *s2, size_t len)
 
 static inline void *memchr(const void *s, int c, size_t n)
 {
-    kfunc_direct_call(memchr, s, c, n);
+    kfunc_call(memchr, s, c, n);
+    return lib_memchr(s, c, n);
 }
 
 static inline void *memchr_inv(const void *start, int c, size_t bytes)
@@ -346,12 +384,14 @@ static inline void fortify_panic(const char *name)
 
 static inline int __must_check kstrtoull(const char *s, unsigned int base, unsigned long long *res)
 {
-    kfunc_direct_call(kstrtoull, s, base, res);
+    kfunc_call(kstrtoull, s, base, res);
+    return lib_kstrtoull(s, base, res);
 }
 
 static inline int __must_check kstrtoll(const char *s, unsigned int base, long long *res)
 {
-    kfunc_direct_call(kstrtoll, s, base, res);
+    kfunc_call(kstrtoll, s, base, res);
+    return lib_kstrtoll(s, base, res);
 }
 
 #endif
