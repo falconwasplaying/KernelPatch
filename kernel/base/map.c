@@ -277,10 +277,9 @@ static __attribute__((optimize("Os"))) int scratch_prep(map_data_t *data, scratc
     if (pgd_pa < data->kernel_pa || pgd_pa >= data->kernel_pa + 0x8000000) return -1;
     uint64_t pgd_va = pgd_pa + data->kimage_voffset;
     uint64_t top_shift = 12 + pxd_bits * (page_level - 1);
-    // when the walk starts at level 1 (va1_bits <= 39 for 4K pages) every
-    // entry of the top table is a TTBR1 kernel entry; only 4-level walks
-    // (start level 0) have a user-half that TTBR1 never translates
-    uint64_t half = data->va1_bits <= 39 ? 0 : (1 << (data->va1_bits - 1 - top_shift));
+    // TTBR1 covers the entire top table on both 39-bit and 48-bit kernels (on
+    // Linux 5.4+ flipped VA layouts the linear map occupies low TTBR1 slots)
+    uint64_t half = 0;
     uint64_t n = 1 << (data->va1_bits - top_shift);
     int nf = 0;
     for (uint64_t i = half; i < n && nf < nslots; i++) {
@@ -408,10 +407,9 @@ static uint64_t scan_linear_voffset(map_data_t *data, scratch_t *sc)
     uint64_t n_top = 1 << (data->va1_bits - top_shift);
     uint64_t high_mask = ~((1ull << data->va1_bits) - 1);
     uint64_t pgd = sc->pgd_va;
-    // 39-bit style walks start at level 1: the whole top table is kernel
-    // space and the linear map typically lives in its first entries, so the
-    // scan must cover all of it; 4-level walks keep the user-half skipped
-    uint64_t half = data->va1_bits <= 39 ? 0 : (1 << (data->va1_bits - 1 - top_shift));
+    // TTBR1 covers the entire top table; scan from slot 0 so flipped 5.4+
+    // linear mappings in lower TTBR1 indices are always found
+    uint64_t half = 0;
     for (uint64_t i = half; i < n_top; i++) {
         // never descend into our own scratch alias entries
         int mine = 0;

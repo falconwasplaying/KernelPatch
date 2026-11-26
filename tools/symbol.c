@@ -255,17 +255,21 @@ int32_t find_memstart_addr_offset(kallsym_t *kallsym, char *img_buf, int imglen)
                         int rn = (next_insn >> 5) & 0x1f;
                         if (rn == 31) continue;
                         int offset = ((next_insn >> 10) & 0xfff) << 3;
+                        int cur_reg = rn;
                         int32_t add_off = 0;
-                        // search backward for adrp to rn (and optional add if offset == 0)
+                        // search backward for adrp to cur_reg (following optional 64-bit add immediate)
                         for (int j = k - 4; j >= init_off && j >= k - 0x80; j -= 4) {
                             uint32_t prev = *(uint32_t *)(img_buf + j);
-                            if (offset == 0 && aarch64_insn_is_add_imm(prev) && (prev & 0x1f) == rn &&
-                                ((prev >> 5) & 0x1f) == rn) {
-                                add_off = ((prev >> 10) & 0xfff);
-                                if ((prev >> 22) & 1) add_off <<= 12;
+                            if (aarch64_insn_is_add_imm(prev) && (prev & 0x80000000u) && (int)(prev & 0x1f) == cur_reg) {
+                                int src_reg = (prev >> 5) & 0x1f;
+                                if (src_reg == 31) continue;
+                                int32_t imm = (prev >> 10) & 0xfff;
+                                if ((prev >> 22) & 1) imm <<= 12;
+                                add_off += imm;
+                                cur_reg = src_reg;
                                 continue;
                             }
-                            if (aarch64_insn_is_adrp(prev) && (prev & 0x1f) == rn) {
+                            if (aarch64_insn_is_adrp(prev) && (int)(prev & 0x1f) == cur_reg) {
                                 int32_t adrp_off = aarch64_insn_adrp_get_offset(prev);
                                 int32_t pc_page = j & ~0xfff;
                                 int32_t target = pc_page + adrp_off + offset + add_off;

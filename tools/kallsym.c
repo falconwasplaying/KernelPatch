@@ -583,6 +583,23 @@ static int32_t find_approx_addresses_or_offset(kallsym_t *info, char *img, int32
     return ret;
 }
 
+static int try_set_relative_base(kallsym_t *info, char *img, int32_t imglen, int32_t pos)
+{
+    uint64_t value = uint_unpack(img + pos, 8, info->is_be);
+    if ((value & 0xffff000000000000ull) != 0xffff000000000000ull) return 0;
+    if (info->kernel_base && (value < info->kernel_base || value >= info->kernel_base + imglen)) return 0;
+    info->kallsyms_relative_base = value;
+    if (info->kernel_base) {
+        info->relative_base_offset = (int32_t)(value - info->kernel_base);
+        tools_logi("kallsyms_relative_base: 0x%llx, relative_base_offset: 0x%x\n",
+                   (unsigned long long)value, info->relative_base_offset);
+    } else {
+        tools_logi("kallsyms_relative_base offset: 0x%08x, value: 0x%llx\n", pos,
+                   (unsigned long long)value);
+    }
+    return 1;
+}
+
 static int find_num_syms(kallsym_t *info, char *img, int32_t imglen)
 {
 #define NSYMS_MAX_GAP 10
@@ -626,23 +643,26 @@ static int find_num_syms(kallsym_t *info, char *img, int32_t imglen)
             }
         }
     } else if (info->arch == ARM64 && info->has_relative_base) {
-        int32_t begin = info->kallsyms_num_syms_offset - 512;
-        if (begin < info->_approx_addresses_or_offsets_offset) begin = info->_approx_addresses_or_offsets_offset;
-        if (begin < 0) begin = 0;
-        for (int32_t pos = align_floor(info->kallsyms_num_syms_offset - 8, 8); pos >= begin; pos -= 8) {
-            uint64_t value = uint_unpack(img + pos, 8, info->is_be);
-            if ((value & 0xffff000000000000ull) != 0xffff000000000000ull) continue;
-            if (info->kernel_base && (value < info->kernel_base || value >= info->kernel_base + imglen)) continue;
-            info->kallsyms_relative_base = value;
-            if (info->kernel_base) {
-                info->relative_base_offset = (int32_t)(value - info->kernel_base);
-                tools_logi("kallsyms_relative_base: 0x%llx, relative_base_offset: 0x%x\n",
-                           (unsigned long long)value, info->relative_base_offset);
-            } else {
-                tools_logi("kallsyms_relative_base offset: 0x%08x, value: 0x%llx\n", pos,
-                           (unsigned long long)value);
+        int found = 0;
+        if (info->_approx_addresses_or_offsets_offset < info->kallsyms_num_syms_offset) {
+            int32_t begin = info->kallsyms_num_syms_offset - 512;
+            if (begin < info->_approx_addresses_or_offsets_offset) begin = info->_approx_addresses_or_offsets_offset;
+            if (begin < 0) begin = 0;
+            for (int32_t pos = align_floor(info->kallsyms_num_syms_offset - 8, 8); pos >= begin; pos -= 8) {
+                if ((found = try_set_relative_base(info, img, imglen, pos))) break;
             }
-            break;
+        }
+        // Linux 6.4+ reordered kallsyms so kallsyms_offsets and kallsyms_relative_base follow kallsyms_names
+        if (!found) {
+            int32_t expected_end =
+                info->_approx_addresses_or_offsets_offset + info->kallsyms_num_syms * get_offsets_elem_size(info);
+            int32_t end_limit = info->_approx_addresses_or_offsets_end;
+            if (expected_end > end_limit) end_limit = expected_end;
+            end_limit += 64;
+            if (end_limit > imglen - 8) end_limit = imglen - 8;
+            for (int32_t pos = align_ceil(expected_end, 8); pos <= end_limit; pos += 8) {
+                if (try_set_relative_base(info, img, imglen, pos)) break;
+            }
         }
     }
     return 0;
@@ -938,9 +958,9 @@ static int correct_addresses_or_offsets_by_vectors(kallsym_t *info, char *img, i
                     }
                 }
             }
-            if (shift_cand[0] != 0) shift_cand[shift_cand_num++] = 0;
-            if (shift_cand[0] != 0x10000) shift_cand[shift_cand_num++] = 0x10000;
         }
+        if (shift_cand[0] != 0) shift_cand[shift_cand_num++] = 0;
+        if (shift_cand[0] != 0x10000) shift_cand[shift_cand_num++] = 0x10000;
 
         for (int pass = 0; pass < 2 && !break_flag; pass++) {
             for (int i = 0; i < shift_cand_num && !break_flag; i++) {

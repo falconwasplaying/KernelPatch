@@ -66,12 +66,35 @@ __noinline int trace_seq_copy_to_user(void __user *to, const void *from, int n)
 
 int seq_buf_copy_to_user(void __user *to, const void *from, int n)
 {
+    if (n < 0) return -22;
+    if (!n) return 0;
+
+    static int seq_buf_has_start = -1;
     struct seq_buf seq_buf;
     seq_buf.size = n;
     seq_buf.len = n;
     seq_buf.readpos = 0;
     seq_buf.buffer = (void *)from;
-    return kfunc(seq_buf_to_user)(&seq_buf, to, n);
+
+    if (seq_buf_has_start == 0) {
+        return kfunc(seq_buf_to_user)(&seq_buf, to, n);
+    }
+
+    int (*fn4)(struct seq_buf *, char __user *, size_t, int) =
+        (int (*)(struct seq_buf *, char __user *, size_t, int))(uintptr_t)kfunc(seq_buf_to_user);
+    if (seq_buf_has_start < 0) {
+        // Linux 5.15+ added size_t start; calling (s, to, 0, n) makes 3-arg kernels
+        // see cnt == 0 and return 0 without touching user memory or seq_buf
+        int rc = fn4(&seq_buf, to, 0, n);
+        if (rc == 0) {
+            seq_buf_has_start = 0;
+            return kfunc(seq_buf_to_user)(&seq_buf, to, n);
+        }
+        seq_buf_has_start = 1;
+        return rc;
+    }
+
+    return fn4(&seq_buf, to, 0, n);
 }
 
 /**
