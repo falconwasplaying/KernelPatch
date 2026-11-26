@@ -1,6 +1,9 @@
 name: Build & Test Kernel Matrix (QEMU arm64)
 
 on:
+  push:
+    branches:
+      - test/kernel-matrix
   workflow_dispatch:
     inputs:
       scope:
@@ -265,7 +268,7 @@ jobs:
 
       - name: Boot & smoke-test patched Image in QEMU
         id: qemu
-        if: inputs.run_qemu && steps.patch.outcome == 'success'
+        if: (github.event_name == 'push' || inputs.run_qemu) && steps.patch.outcome == 'success'
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-arm
