@@ -1,0 +1,313 @@
+name: Build & Test Kernel Matrix (QEMU arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which kernel matrix to build and boot-test
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - 4.14-only
+          - lts-sweep
+      run_qemu:
+        description: Boot patched kernels in QEMU arm64 after building
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  build-kp-and-rootfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake cpio curl gcc-aarch64-linux-gnu gzip make xz-utils zlib1g-dev
+
+      - name: Install ARM GNU bare-metal toolchain
+        run: |
+          curl -fsSL -o arm-gnu-toolchain.tar.xz \
+            https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/12.2.rel1/binrel/arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf.tar.xz
+          tar -Jxf arm-gnu-toolchain.tar.xz
+
+      - name: Build kpimg, kptools, demo-hello.kpm, and kp_smoke
+        run: |
+          mkdir -p artifacts
+          export TARGET_COMPILE="$PWD/arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-"
+
+          pushd kernel
+          unset ANDROID
+          make hdr kpimg
+          cp kpimg ../artifacts/kpimg-linux
+          cp kpimg.elf ../artifacts/kpimg.elf-linux
+          make clean
+
+          export ANDROID=1
+          make hdr kpimg
+          cp kpimg ../artifacts/kpimg-android
+          cp kpimg.elf ../artifacts/kpimg.elf-android
+          popd
+
+          pushd kpms/demo-hello
+          make
+          cp hello.kpm ../../artifacts/hello.kpm
+          popd
+
+          mkdir -p tools/build-linux
+          cmake -S tools -B tools/build-linux -DCMAKE_BUILD_TYPE=Release
+          cmake --build tools/build-linux -j"$(nproc)"
+          cp tools/build-linux/kptools artifacts/kptools-linux
+          chmod +x artifacts/kptools-linux
+
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
+            -Iuser .github/scripts/kp_smoke.c -o artifacts/kp_smoke
+          chmod +x artifacts/kp_smoke
+
+      - name: Build shared ARM64 BusyBox initramfs (rootfs.cpio.gz)
+        run: |
+          mkdir -p rootfs/bin rootfs/sbin rootfs/usr/bin rootfs/lib rootfs/proc rootfs/sys rootfs/dev rootfs/tmp
+          docker pull --platform linux/arm64 busybox:musl
+          cid=$(docker create --platform linux/arm64 busybox:musl /bin/sh)
+          docker cp "$cid:/bin/busybox" rootfs/bin/busybox
+          docker rm -f "$cid"
+          chmod 755 rootfs/bin/busybox
+
+          for cmd in sh ash cat grep tail head ls mkdir mount umount dmesg poweroff id sleep uname; do
+            ln -sf busybox "rootfs/bin/$cmd"
+          done
+          sudo mknod -m 622 rootfs/dev/console c 5 1 || true
+
+          cp artifacts/kp_smoke rootfs/usr/bin/kp_smoke
+          cp artifacts/hello.kpm rootfs/lib/hello.kpm
+
+          cat << 'EOF' > rootfs/init
+          #!/bin/sh
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+
+          echo "=== KernelPatch QEMU Test ==="
+          cat /proc/version || uname -a
+
+          /usr/bin/kp_smoke testkey123 /lib/hello.kpm
+          SMOKE_RC=$?
+
+          echo "=== dmesg (tail) ==="
+          dmesg | tail -n 100
+
+          if grep -q "kp_autocheck=1" /proc/cmdline; then
+              echo "[INIT] SMOKE_RC=$SMOKE_RC poweroff"
+              poweroff -f
+          fi
+
+          echo "Interactive shell (exit or poweroff -f to quit):"
+          exec /bin/sh
+          EOF
+          chmod 755 rootfs/init
+
+          (cd rootfs && find . | cpio -H newc -o --owner root:root | gzip -9) > artifacts/rootfs.cpio.gz
+          ls -lh artifacts/
+
+      - name: Upload KP toolchain and rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kp-toolchain-and-rootfs
+          path: artifacts/
+          retention-days: 14
+
+  setup-matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate kernel build matrix
+        id: gen
+        env:
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+
+          ALL = [
+              {"name": "3.18.140",       "ver": "3.18.140", "dir": "v3.x", "docker": "ubuntu:16.04", "family": "lts",  "flags": "all-y"},
+              {"name": "4.4.302",        "ver": "4.4.302",  "dir": "v4.x", "docker": "ubuntu:18.04", "family": "lts",  "flags": "all-y norel"},
+              {"name": "4.9.337",        "ver": "4.9.337",  "dir": "v4.x", "docker": "ubuntu:18.04", "family": "lts",  "flags": "all-y"},
+              {"name": "4.14.336-all-y", "ver": "4.14.336", "dir": "v4.x", "docker": "ubuntu:18.04", "family": "4.14", "flags": "all-y kaslr"},
+              {"name": "4.14.336-all-n", "ver": "4.14.336", "dir": "v4.x", "docker": "ubuntu:18.04", "family": "4.14", "flags": "all-n kaslr harden"},
+              {"name": "4.14.336-norel", "ver": "4.14.336", "dir": "v4.x", "docker": "ubuntu:18.04", "family": "4.14", "flags": "all-n norel kaslr"},
+              {"name": "4.14.336-va48",  "ver": "4.14.336", "dir": "v4.x", "docker": "ubuntu:18.04", "family": "4.14", "flags": "all-n va48 kaslr"},
+              {"name": "4.14.336-va39",  "ver": "4.14.336", "dir": "v4.x", "docker": "ubuntu:18.04", "family": "4.14", "flags": "all-n va39 kaslr harden"},
+              {"name": "4.19.325",       "ver": "4.19.325", "dir": "v4.x", "docker": "ubuntu:20.04", "family": "lts",  "flags": "all-n kaslr"},
+              {"name": "5.4.302",        "ver": "5.4.302",  "dir": "v5.x", "docker": "ubuntu:20.04", "family": "lts",  "flags": "all-n kaslr"},
+              {"name": "5.10.275",       "ver": "5.10.275", "dir": "v5.x", "docker": "ubuntu:22.04", "family": "lts",  "flags": "all-n kaslr"},
+              {"name": "5.15.226",       "ver": "5.15.226", "dir": "v5.x", "docker": "ubuntu:22.04", "family": "lts",  "flags": "all-n kaslr"},
+              {"name": "6.1.193",        "ver": "6.1.193",  "dir": "v6.x", "docker": "ubuntu:22.04", "family": "lts",  "flags": "all-n kaslr"},
+              {"name": "6.6.163",        "ver": "6.6.163",  "dir": "v6.x", "docker": "ubuntu:22.04", "family": "lts",  "flags": "all-n kaslr"},
+          ]
+
+          scope = os.environ["SCOPE"]
+          if scope == "4.14-only":
+              chosen = [x for x in ALL if x["family"] == "4.14"]
+          elif scope == "lts-sweep":
+              chosen = [x for x in ALL if x["name"] in {
+                  "3.18.140", "4.4.302", "4.9.337", "4.14.336-all-n",
+                  "4.19.325", "5.4.302", "5.10.275", "5.15.226", "6.1.193", "6.6.163"
+              }]
+          else:
+              chosen = ALL
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": chosen}) + "\n")
+          PY
+
+  build-and-test-kernels:
+    needs: [build-kp-and-rootfs, setup-matrix]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.setup-matrix.outputs.matrix) }}
+    steps:
+      - name: Download KP artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: kp-toolchain-and-rootfs
+          path: kp
+
+      - name: Prepare kernel source (${{ matrix.name }})
+        run: |
+          mkdir -p src out
+          url="https://cdn.kernel.org/pub/linux/kernel/${{ matrix.dir }}/linux-${{ matrix.ver }}.tar.xz"
+          echo "Downloading $url"
+          curl -fsSL -o kernel.tar.xz "$url"
+          tar -xf kernel.tar.xz -C src --strip-components=1
+          rm -f kernel.tar.xz
+
+      - name: Build arm64 Image in ${{ matrix.docker }}
+        id: kbuild
+        run: |
+          set -o pipefail
+          chmod +x kp/kptools-linux kp/kp_smoke
+          docker run --rm \
+            -v "$PWD/src:/work/src" \
+            -v "$PWD/out:/work/out" \
+            -e KFLAGS="${{ matrix.flags }}" \
+            -e KNAME="${{ matrix.name }}" \
+            "${{ matrix.docker }}" \
+            bash -lc '
+              set -euxo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                bc bison flex gcc make xz-utils cpio kmod \
+                gcc-aarch64-linux-gnu libssl-dev ca-certificates
+              apt-get install -y --no-install-recommends libelf-dev || true
+
+              cd /work/src
+              make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+                HOSTCFLAGS="-fcommon -Wno-error" defconfig
+
+              cfg() { ./scripts/config "$@"; }
+
+              # Base QEMU virt + KP requirements
+              cfg -e KALLSYMS -e BLK_DEV_INITRD -e DEVTMPFS -e DEVTMPFS_MOUNT \
+                  -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
+                  -e PRINTK_TIME -e COMPAT || true
+              cfg -d WERROR -d MODULE_SIG -d DEBUG_INFO -d DEBUG_INFO_BTF || true
+              cfg --set-str SYSTEM_TRUSTED_KEYS "" || true
+
+              for tok in $KFLAGS; do
+                case "$tok" in
+                  all-y) cfg -e KALLSYMS_ALL ;;
+                  all-n) cfg -d KALLSYMS_ALL ;;
+                  norel) cfg -d KALLSYMS_BASE_RELATIVE ;;
+                  kaslr) cfg -e RELOCATABLE -e RANDOMIZE_BASE ;;
+                  harden) cfg -e STRICT_KERNEL_RWX -e HARDENED_USERCOPY ;;
+                  va39)
+                    cfg -d ARM64_VA_BITS_48 -e ARM64_VA_BITS_39 --set-val ARM64_VA_BITS 39
+                    ;;
+                  va48)
+                    cfg -d ARM64_VA_BITS_39 -e ARM64_VA_BITS_48 --set-val ARM64_VA_BITS 48
+                    ;;
+                esac
+              done
+
+              make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+                HOSTCFLAGS="-fcommon -Wno-error" olddefconfig
+              make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+                HOSTCFLAGS="-fcommon -Wno-error" KCFLAGS="-Wno-error" Image
+
+              cp arch/arm64/boot/Image /work/out/Image
+              cp .config /work/out/kernel.config
+              cp System.map /work/out/System.map
+              ls -lh /work/out/Image
+            ' 2>&1 | tee out/build.log
+
+      - name: Patch Image with kptools
+        id: patch
+        if: steps.kbuild.outcome == 'success'
+        run: |
+          set -o pipefail
+          ./kp/kptools-linux -d -i out/Image > out/kallsym.log 2>&1 || true
+          ./kp/kptools-linux -p -i out/Image -k kp/kpimg-linux -s testkey123 -o out/Image.patched 2>&1 | tee out/patch.log
+          ./kp/kptools-linux -l -i out/Image.patched 2>&1 | tee -a out/patch.log
+
+          # Also test patching with kpimg-android
+          ./kp/kptools-linux -p -i out/Image -k kp/kpimg-android -s testkey123 -o out/Image.android-patched 2>&1 | tee out/patch-android.log
+
+      - name: Boot & smoke-test patched Image in QEMU
+        id: qemu
+        if: inputs.run_qemu && steps.patch.outcome == 'success'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm
+          set +e
+          timeout 120s qemu-system-aarch64 \
+            -machine virt -cpu cortex-a57 -smp 4 -m 512M \
+            -nographic -no-reboot \
+            -kernel out/Image.patched \
+            -initrd kp/rootfs.cpio.gz \
+            -append "console=ttyAMA0 earlycon=pl011,0x9000000 panic=-1 kp_autocheck=1" \
+            > out/qemu.log 2>&1
+          QEMU_RC=$?
+          set -e
+          cat out/qemu.log
+          echo "qemu_rc=$QEMU_RC" >> "$GITHUB_OUTPUT"
+          if ! grep -q '\[KP_SMOKE\] ALL PASSED' out/qemu.log; then
+            echo "KP smoke checks did not pass in QEMU"
+            exit 1
+          fi
+
+      - name: Write step summary & compress images
+        if: always()
+        run: |
+          {
+            echo "| Target | Flags | Build | Patch | QEMU |"
+            echo "| :--- | :--- | :--- | :--- | :--- |"
+            printf '| `%s` | `%s` | %s | %s | %s |\n' \
+              "${{ matrix.name }}" \
+              "${{ matrix.flags }}" \
+              "${{ steps.kbuild.outcome }}" \
+              "${{ steps.patch.outcome }}" \
+              "${{ steps.qemu.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for f in out/Image out/Image.patched out/Image.android-patched out/System.map; do
+            if [ -f "$f" ]; then gzip -9 -f "$f"; fi
+          done
+
+      - name: Upload kernel Image, patched Image, and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.name }}
+          path: out/
+          retention-days: 14
