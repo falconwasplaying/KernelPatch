@@ -71,8 +71,10 @@ jobs:
           cp tools/build-linux/kptools artifacts/kptools-linux
           chmod +x artifacts/kptools-linux
 
+          mkdir -p "$RUNNER_TEMP/kp_shim"
+          : > "$RUNNER_TEMP/kp_shim/ktypes.h"
           aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
-            -Iuser .github/scripts/kp_smoke.c -o artifacts/kp_smoke
+            -Iuser -I"$RUNNER_TEMP/kp_shim" .github/scripts/kp_smoke.c -o artifacts/kp_smoke
           chmod +x artifacts/kp_smoke
 
       - name: Build shared ARM64 BusyBox initramfs (rootfs.cpio.gz)
