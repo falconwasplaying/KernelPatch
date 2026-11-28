@@ -284,7 +284,6 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
 {
     if (!info->try_relo) return 0;
 
-    uint64_t min_va = ELF64_KERNEL_MIN_VA;
     uint64_t max_va = ELF64_KERNEL_MAX_VA;
     uint64_t kernel_va = max_va;
     int32_t cand = 0;
@@ -294,8 +293,7 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
         uint64_t r_info = uint_unpack(img + cand + 8, 8, info->is_be);
         uint64_t r_addend = uint_unpack(img + cand + 16, 8, info->is_be);
         uint32_t r_type = r_info & 0xffffffff;
-        if ((r_offset & 0xffff000000000000) == 0xffff000000000000 && (r_type == 0x101 || r_type == 0x403)) {
-            if (!(r_addend & 0xfff) && r_addend >= min_va && r_addend < kernel_va) kernel_va = r_addend;
+        if ((r_offset & 0xffff000000000000ULL) == 0xffff000000000000ULL && (r_type == 0x101 || r_type == 0x403)) {
             cand += 24;
             rela_num++;
         } else if (rela_num && !r_offset && !r_info && !r_addend) {
@@ -305,7 +303,6 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
             if (rela_num >= ARM64_RELO_MIN_NUM) break;
             cand += 8;
             rela_num = 0;
-            kernel_va = max_va;
         }
     }
 
@@ -327,6 +324,52 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
     if (rela_num < ARM64_RELO_MIN_NUM) {
         tools_logw("can't find arm64 relocation table\n");
         return 0;
+    }
+
+    if (!info->kernel_base) {
+        uint64_t min_ro = max_va;
+        uint64_t max_ro = 0;
+        for (cand = cand_start; cand < cand_end; cand += 24) {
+            uint64_t r_offset = uint_unpack(img + cand, 8, info->is_be);
+            uint64_t r_info = uint_unpack(img + cand + 8, 8, info->is_be);
+            uint32_t r_type = r_info & 0xffffffff;
+            if ((r_offset & 0xffff000000000000ULL) != 0xffff000000000000ULL) continue;
+            if (r_type != 0x101 && r_type != 0x403) continue;
+            if (r_offset < min_ro) min_ro = r_offset;
+            if (r_offset > max_ro) max_ro = r_offset;
+        }
+
+        uint64_t bound_lo = 0xffff000000000000ULL;
+        if (max_ro > (uint64_t)imglen + 0x1000000ULL && max_ro - (uint64_t)imglen - 0x1000000ULL > bound_lo) {
+            bound_lo = max_ro - (uint64_t)imglen - 0x1000000ULL;
+        }
+
+        uint64_t min_ra = max_va;
+        for (cand = cand_start; cand < cand_end; cand += 24) {
+            uint64_t r_info = uint_unpack(img + cand + 8, 8, info->is_be);
+            uint64_t r_addend = uint_unpack(img + cand + 16, 8, info->is_be);
+            uint32_t r_type = r_info & 0xffffffff;
+            if (r_type != 0x101 && r_type != 0x403) continue;
+            if (!(r_addend & 0xfff) && r_addend >= bound_lo && r_addend < min_ra) {
+                min_ra = r_addend;
+            }
+        }
+
+        if (min_ra != max_va) {
+            // ARM64 Image header stores TEXT_OFFSET at +8 when ARM64 magic ("ARMd") is at +0x38.
+            // Pre-5.8 kernels often have one KIMAGE_VADDR relocation (0x80000 below _text).
+            uint64_t aligned_base = min_ra;
+            if (imglen >= 0x40 && uint_unpack(img + 0x38, 4, info->is_be) == 0x644d5241U) {
+                uint64_t text_off = uint_unpack(img + 8, 8, info->is_be);
+                if ((text_off & 0xfff) == 0 && text_off < 0x200000ULL) {
+                    uint64_t cand_base = (min_ra & ~0x1fffffULL) + text_off;
+                    if (cand_base <= min_ro && max_ro < cand_base + (uint64_t)imglen + 0x2000000ULL) {
+                        aligned_base = cand_base;
+                    }
+                }
+            }
+            kernel_va = aligned_base;
+        }
     }
 
     if (info->kernel_base) {
@@ -352,8 +395,8 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
             continue;
         }
 
-        int32_t offset = r_offset - kernel_va;
-        if (offset < 0 || offset >= max_offset) {
+        int64_t offset64 = (int64_t)(r_offset - kernel_va);
+        if (offset64 < 0 || offset64 >= max_offset) {
             /*
              * Some vendor kernels (e.g. 5.4 qgki) carry a relocation whose target lies
              * just past the loaded image (init/bss tail). Skipping it and continuing lets
@@ -365,6 +408,7 @@ static int try_find_arm64_relo_table(kallsym_t *info, char *img, int32_t imglen)
             info->try_relo = 0;
             return -1;
         }
+        int32_t offset = (int32_t)offset64;
 
         uint32_t r_type = r_info & 0xffffffff;
         if (r_type == 0x101) {
@@ -482,13 +526,20 @@ static int find_approx_offsets(kallsym_t *info, char *img, int32_t imglen)
         return -1;
     }
     cand -= KSYM_MIN_NEQ_SYMS * elem_size;
-    for (;; cand -= elem_size)
-        if (!int_unpack(img + cand, elem_size, info->is_be)) break;
-    for (;; cand -= elem_size) {
-        if (int_unpack(img + cand, elem_size, info->is_be)) break;
-        if (zero_offset_num++ >= MAX_ZERO_OFFSET_NUM) break;
+    int64_t raw0 = int_unpack(img + cand, elem_size, info->is_be);
+    uint64_t back_prev = raw0 < 0 ? (1ull << 32) + (uint32_t)(-raw0) : (uint32_t)raw0;
+    while (cand >= elem_size) {
+        int64_t raw_prev = int_unpack(img + cand - elem_size, elem_size, info->is_be);
+        uint64_t off_prev = raw_prev < 0 ? (1ull << 32) + (uint32_t)(-raw_prev) : (uint32_t)raw_prev;
+        if (off_prev > back_prev) break;
+        if (!raw_prev) {
+            if (zero_offset_num++ >= MAX_ZERO_OFFSET_NUM) break;
+        } else {
+            zero_offset_num = 0;
+        }
+        back_prev = off_prev;
+        cand -= elem_size;
     }
-    cand += elem_size;
     int32_t approx_offset = cand;
     info->_approx_addresses_or_offsets_offset = approx_offset;
 
@@ -573,6 +624,25 @@ static int find_num_syms(kallsym_t *info, char *img, int32_t imglen)
                            (unsigned long long)value);
                 break;
             }
+        }
+    } else if (info->arch == ARM64 && info->has_relative_base) {
+        int32_t begin = info->kallsyms_num_syms_offset - 512;
+        if (begin < info->_approx_addresses_or_offsets_offset) begin = info->_approx_addresses_or_offsets_offset;
+        if (begin < 0) begin = 0;
+        for (int32_t pos = align_floor(info->kallsyms_num_syms_offset - 8, 8); pos >= begin; pos -= 8) {
+            uint64_t value = uint_unpack(img + pos, 8, info->is_be);
+            if ((value & 0xffff000000000000ull) != 0xffff000000000000ull) continue;
+            if (info->kernel_base && (value < info->kernel_base || value >= info->kernel_base + imglen)) continue;
+            info->kallsyms_relative_base = value;
+            if (info->kernel_base) {
+                info->relative_base_offset = (int32_t)(value - info->kernel_base);
+                tools_logi("kallsyms_relative_base: 0x%llx, relative_base_offset: 0x%x\n",
+                           (unsigned long long)value, info->relative_base_offset);
+            } else {
+                tools_logi("kallsyms_relative_base offset: 0x%08x, value: 0x%llx\n", pos,
+                           (unsigned long long)value);
+            }
+            break;
         }
     }
     return 0;
@@ -804,6 +874,17 @@ static int arm64_verify_pid_vnr(kallsym_t *info, char *img, int32_t imglen, int3
     return arm64_verify_pid_vnr_window(info, img, imglen, offset, 4, 12, 0);
 }
 
+static int arm64_looks_like_vectors(const char *img, int32_t imglen, int32_t vec_off)
+{
+    if (vec_off <= 0 || vec_off + 0x600 > imglen) return 0;
+    int non_pad = 0;
+    for (int k = 0; k < 16; k++) {
+        uint32_t insn = *(const uint32_t *)(img + vec_off + k * 4);
+        if (insn != 0 && insn != 0xd503201fU) non_pad++;
+    }
+    return non_pad > 0;
+}
+
 static int correct_addresses_or_offsets_by_vectors(kallsym_t *info, char *img, int32_t imglen)
 {
     // vectors .align 11
@@ -835,20 +916,6 @@ static int correct_addresses_or_offsets_by_vectors(kallsym_t *info, char *img, i
 
     int32_t elem_size = info->has_relative_base ? get_offsets_elem_size(info) : get_addresses_elem_size(info);
 
-    uint64_t base_cand[3] = { 0 };
-    int base_cand_num = 1;
-
-    if (!info->has_relative_base) {
-        uint64_t base = uint_unpack(img + info->_approx_addresses_or_offsets_offset, elem_size, info->is_be);
-        base_cand[0] = base;
-        if (info->kernel_base) {
-            base_cand[base_cand_num++] = info->kernel_base;
-        }
-        if (info->kernel_base != ELF64_KERNEL_MIN_VA) {
-            base_cand[base_cand_num++] = ELF64_KERNEL_MIN_VA;
-        }
-    }
-
     int32_t search_start = info->_approx_addresses_or_offsets_offset;
     int32_t max_shift = info->_approx_addresses_or_offsets_num - info->kallsyms_num_syms;
     if (max_shift < 0) max_shift = 0;
@@ -857,35 +924,93 @@ static int correct_addresses_or_offsets_by_vectors(kallsym_t *info, char *img, i
     if (search_end > pid_vnr_limit) search_end = pid_vnr_limit;
 
     int break_flag = 0;
-    // pass 0 verifies pid_vnr strictly within its first instructions; pass 1
-    // widens the window for LTO/ICF folded kernels whose pid_vnr entry is
-    // mid-function, only matching the strong sp_el0 system register read
-    for (int pass = 0; pass < 2 && !break_flag; pass++) {
-    for (int i = 0; i < base_cand_num; i++) {
-        uint64_t base = base_cand[i];
+    if (info->has_relative_base) {
+        int32_t shift_cand[3] = { info->relative_base_offset, 0, 0x10000 };
+        int shift_cand_num = 1;
+        if (!info->kernel_base) {
+            if (info->kallsyms_relative_base && imglen >= 0x40 &&
+                uint_unpack(img + 0x38, 4, info->is_be) == 0x644d5241U) {
+                uint64_t text_off = uint_unpack(img + 8, 8, info->is_be);
+                if ((text_off & 0xfff) == 0 && text_off < 0x200000ULL) {
+                    int32_t inferred = (int32_t)((info->kallsyms_relative_base & 0x1fffffULL) - text_off);
+                    if (inferred >= 0 && inferred < 0x100000) {
+                        shift_cand[0] = inferred;
+                    }
+                }
+            }
+            if (shift_cand[0] != 0) shift_cand[shift_cand_num++] = 0;
+            if (shift_cand[0] != 0x10000) shift_cand[shift_cand_num++] = 0x10000;
+        }
 
-        for (pos = search_start; pos < search_end; pos += elem_size) {
-            int32_t vector_offset = uint_unpack(img + pos + vector_index * elem_size, elem_size, info->is_be) - base;
-            int32_t vector_next_offset =
-                uint_unpack(img + pos + vector_index * elem_size + elem_size, elem_size, info->is_be) - base;
-            if (vector_next_offset - vector_offset >= 0x600 && (vector_offset & ((1 << 11) - 1)) == 0) {
-                int32_t pid_vnr_offset =
-                    uint_unpack(img + pos + pid_vnr_index * elem_size, elem_size, info->is_be) - base;
-                if (!arm64_verify_pid_vnr(info, img, imglen, pid_vnr_offset, pass)) {
-                    tools_logi("vectors index: %d, offset: 0x%08x\n", vector_index, vector_offset);
-                    tools_logi("pid_vnr offset: 0x%08x\n", pid_vnr_offset);
-                    info->kernel_base = base;
-                    break_flag = 1;
-                    break;
+        for (int pass = 0; pass < 2 && !break_flag; pass++) {
+            for (int i = 0; i < shift_cand_num && !break_flag; i++) {
+                int32_t shift = shift_cand[i];
+                for (pos = search_start; pos < search_end; pos += elem_size) {
+                    int32_t vector_offset = decode_relative_symbol_offset(info, img + pos + vector_index * elem_size) + shift;
+                    int32_t vector_next_offset =
+                        decode_relative_symbol_offset(info, img + pos + (vector_index + 1) * elem_size) + shift;
+                    if (vector_next_offset - vector_offset >= 0x600 && (vector_offset & ((1 << 11) - 1)) == 0 &&
+                        arm64_looks_like_vectors(img, imglen, vector_offset)) {
+                        int32_t pid_vnr_offset =
+                            decode_relative_symbol_offset(info, img + pos + pid_vnr_index * elem_size) + shift;
+                        if (pid_vnr_offset > 0 && pid_vnr_offset < imglen &&
+                            !arm64_verify_pid_vnr(info, img, imglen, pid_vnr_offset, pass)) {
+                            info->relative_base_offset = shift;
+                            tools_logi("vectors index: %d, offset: 0x%08x (rel_base_off: 0x%x)\n", vector_index,
+                                       vector_offset, info->relative_base_offset);
+                            tools_logi("pid_vnr offset: 0x%08x\n", pid_vnr_offset);
+                            break_flag = 1;
+                            break;
+                        }
+                    }
                 }
             }
         }
+    } else {
+        uint64_t base_cand[3] = { 0 };
+        int base_cand_num = 1;
+        uint64_t base = uint_unpack(img + info->_approx_addresses_or_offsets_offset, elem_size, info->is_be);
+        base_cand[0] = base;
+        if (info->kernel_base) {
+            base_cand[base_cand_num++] = info->kernel_base;
+        }
+        if (info->kernel_base != ELF64_KERNEL_MIN_VA) {
+            base_cand[base_cand_num++] = ELF64_KERNEL_MIN_VA;
+        }
 
-        if (break_flag) break;
-    }
+        // pass 0 verifies pid_vnr strictly within its first instructions; pass 1
+        // widens the window for LTO/ICF folded kernels whose pid_vnr entry is
+        // mid-function, only matching the strong sp_el0 system register read
+        for (int pass = 0; pass < 2 && !break_flag; pass++) {
+            for (int i = 0; i < base_cand_num; i++) {
+                uint64_t cur_base = base_cand[i];
+                for (pos = search_start; pos < search_end; pos += elem_size) {
+                    int32_t vector_offset =
+                        (int32_t)(uint_unpack(img + pos + vector_index * elem_size, elem_size, info->is_be) - cur_base);
+                    int32_t vector_next_offset =
+                        (int32_t)(uint_unpack(img + pos + (vector_index + 1) * elem_size, elem_size, info->is_be) -
+                                  cur_base);
+                    if (vector_next_offset - vector_offset >= 0x600 && (vector_offset & ((1 << 11) - 1)) == 0 &&
+                        arm64_looks_like_vectors(img, imglen, vector_offset)) {
+                        int32_t pid_vnr_offset =
+                            (int32_t)(uint_unpack(img + pos + pid_vnr_index * elem_size, elem_size, info->is_be) -
+                                      cur_base);
+                        if (pid_vnr_offset > 0 && pid_vnr_offset < imglen &&
+                            !arm64_verify_pid_vnr(info, img, imglen, pid_vnr_offset, pass)) {
+                            tools_logi("vectors index: %d, offset: 0x%08x\n", vector_index, vector_offset);
+                            tools_logi("pid_vnr offset: 0x%08x\n", pid_vnr_offset);
+                            info->kernel_base = cur_base;
+                            break_flag = 1;
+                            break;
+                        }
+                    }
+                }
+                if (break_flag) break;
+            }
+        }
     }
 
-    if (pos >= search_end) {
+    if (!break_flag || pos >= search_end) {
         tools_loge("can't locate vectors\n");
         return -1;
     }
@@ -936,25 +1061,53 @@ static int correct_addresses_or_offsets_by_banner(kallsym_t *info, char *img, in
         pos = info->_approx_addresses_or_offsets_offset;
 
         int32_t end = pos + 4096 + elem_size;
+        if (info->_approx_addresses_or_offsets_end - index * elem_size < end) {
+            end = info->_approx_addresses_or_offsets_end - index * elem_size + elem_size;
+        }
+        int matched = 0;
         for (; pos < end; pos += elem_size) {
             if (info->arch == X86_64 && info->has_relative_base) {
                 int32_t raw = (int32_t)int_unpack(img + pos + index * elem_size, elem_size, info->is_be);
                 if ((uint32_t)raw == (uint32_t)target_offset) {
                     info->has_absolute_percpu = 0;
+                    matched = 1;
                     break;
                 }
                 if (raw < 0 && -1 - raw == target_offset) {
                     info->has_absolute_percpu = 1;
                     tools_logi("x86 kallsyms uses absolute percpu offsets\n");
+                    matched = 1;
+                    break;
+                }
+                continue;
+            }
+            if (info->has_relative_base) {
+                int32_t raw = decode_relative_symbol_offset(info, img + pos + index * elem_size);
+                if (raw + info->relative_base_offset == target_offset) {
+                    matched = 1;
                     break;
                 }
                 continue;
             }
             uint64_t base = uint_unpack(img + pos, elem_size, info->is_be);
             int32_t offset = uint_unpack(img + pos + index * elem_size, elem_size, info->is_be) - base;
-            if (offset == target_offset) break;
+            if (offset == target_offset) {
+                matched = 1;
+                break;
+            }
         }
-        if (pos < end) {
+        if (!matched && info->has_relative_base && info->arch == ARM64 && !info->kernel_base) {
+            for (pos = info->_approx_addresses_or_offsets_offset; pos < end; pos += elem_size) {
+                int32_t raw = decode_relative_symbol_offset(info, img + pos + index * elem_size);
+                int32_t delta = target_offset - raw;
+                if (delta > 0 && delta <= 0x100000 && (delta & 0xfff) == 0) {
+                    info->relative_base_offset = delta;
+                    matched = 1;
+                    break;
+                }
+            }
+        }
+        if (matched && pos < end) {
             info->symbol_banner_idx = i;
             tools_logi("linux_banner index: %d\n", i);
             break;
@@ -1139,7 +1292,9 @@ int32_t get_symbol_index_offset(kallsym_t *info, char *img, int32_t index)
         elem_size = get_addresses_elem_size(info);
         pos = info->kallsyms_addresses_offset;
     }
-    if (info->has_relative_base) return decode_relative_symbol_offset(info, img + pos + index * elem_size);
+    if (info->has_relative_base) {
+        return decode_relative_symbol_offset(info, img + pos + index * elem_size) + info->relative_base_offset;
+    }
     uint64_t target = uint_unpack(img + pos + index * elem_size, elem_size, info->is_be);
     return (int32_t)(target - info->kernel_base);
 }

@@ -111,7 +111,7 @@ static __noinline void copy_map_data(map_data_t *dst)
     }
 }
 
-static __noinline void mem_proc(map_data_t *data)
+static __noinline __attribute__((optimize("Os"))) void mem_proc(map_data_t *data)
 {
     copy_map_data(data);
     uint64_t kernel_va = get_kva();
@@ -152,12 +152,13 @@ static __noinline void mem_proc(map_data_t *data)
             memstart_addr = data->kernel_pa & ~((1ull << 30) - 1);
             if (!memstart_addr) memstart_addr = 0x80000000;
         }
-        uint64_t page_offset = ~((1ull << (data->va1_bits - 1)) - 1);
+        // Linux 5.4+ (0x0504) flipped the kernel VA split so PAGE_OFFSET = -(1UL << VA_BITS).
+        uint64_t shift = data->va1_bits - ((data->kernel_version >> 16) < 0x0504);
+        uint64_t page_offset = ~((1ull << shift) - 1);
         data->linear_voffset = page_offset - memstart_addr;
-    } else if (data->map_symbol.memblock_phys_alloc_type != MAP_SYM_MEMBLOCK_ALLOC_TRY_NID &&
-               data->map_symbol.memblock_virt_alloc_relo) {
-        uint64_t detect_phys =
-            ((memblock_phys_alloc_try_nid_f)data->map_symbol.memblock_phys_alloc_relo)(0, 0x10, NUMA_NO_NODE);
+    } else if (data->map_symbol.memblock_virt_alloc_relo &&
+               data->map_symbol.memblock_virt_alloc_type == MAP_SYM_MEMBLOCK_VIRT_ALLOC_TRY_NID) {
+        uint64_t detect_phys = map_phys_alloc(data, 0, 0x10);
         uint64_t detect_virt = (uint64_t)((memblock_virt_alloc_try_nid_f)data->map_symbol.memblock_virt_alloc_relo)(
             0, 0x10, detect_phys, detect_phys, NUMA_NO_NODE);
         if (detect_virt && detect_phys) {
@@ -257,7 +258,7 @@ typedef struct
 #define SCRATCH_DESC_TABLE (0x3ull)
 #define SCRATCH_DESC_PAGE (0x703ull) // V|AF|SH inner|AttrIndx 0|EL1 RW (no contiguous)
 
-static int scratch_prep(map_data_t *data, scratch_t *sc)
+static __attribute__((optimize("Os"))) int scratch_prep(map_data_t *data, scratch_t *sc)
 {
     uint64_t pxd_bits = data->page_shift - 3;
     uint64_t page_level = (data->va1_bits - 4) / pxd_bits;
@@ -299,7 +300,7 @@ static int scratch_prep(map_data_t *data, scratch_t *sc)
     return 0;
 }
 
-static void scratch_activate(map_data_t *data, scratch_t *sc)
+static __attribute__((optimize("Os"))) void scratch_activate(map_data_t *data, scratch_t *sc)
 {
     uint64_t ttbr1;
     asm volatile("mrs %0, ttbr1_el1" : "=r"(ttbr1));
@@ -359,8 +360,9 @@ static void scan_add_cand(uint64_t *cvals, uint64_t *ccnts, int *cn, uint64_t v)
 }
 
 // scan one table page: leaf entries vote (va - oa); tables recurse
-static void scan_level(map_data_t *data, scratch_t *sc, uint64_t table_pa, uint64_t base_va, uint64_t shift,
-                       int depth, uint64_t *cvals, uint64_t *ccnts, int *cn)
+static __attribute__((optimize("Os"))) void scan_level(map_data_t *data, scratch_t *sc, uint64_t table_pa, uint64_t base_va,
+                                                     uint64_t shift, int depth, uint64_t *cvals, uint64_t *ccnts,
+                                                     int *cn)
 {
     if (depth < 0 || shift < sc->page_shift) return;
     if (table_pa == sc->pgd_pa) return; // never treat the top table as a lower level

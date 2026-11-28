@@ -157,7 +157,7 @@ static unsigned long kp_builtin_kallsyms_lookup_name(const char *name)
         pos += len;
 
         if (!kp_symbol_scan_strcmp(sym_name, name)) {
-            uint64_t addr = kernel_va + (uint32_t)offsets[i];
+            uint64_t addr = kernel_va + start_preset.patch_config.kallsyms_relative_base + (uint32_t)offsets[i];
             return addr;
         }
     }
@@ -207,7 +207,7 @@ static int kp_builtin_kallsyms_on_each_symbol(
         sym_name[out_pos] = '\0';
         pos += len;
 
-        uint64_t addr = kernel_va + (uint32_t)offsets[i];
+        uint64_t addr = kernel_va + start_preset.patch_config.kallsyms_relative_base + (uint32_t)offsets[i];
         int ret = fn(data, sym_name, 0, addr);
         if (ret) return ret;
     }

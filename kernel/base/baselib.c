@@ -4,6 +4,7 @@
  */
 
 #include <baselib.h>
+#include <symbol.h>
 
 void *lib_memccpy(void *dst, const void *src, int c, size_t n)
 {
@@ -432,3 +433,33 @@ int lib_kstrtoll(const char *s, unsigned int base, long long *res)
     }
     return 0;
 }
+
+KP_EXPORT_SYMBOL(lib_memccpy);
+KP_EXPORT_SYMBOL(lib_memchr);
+KP_EXPORT_SYMBOL(lib_memcmp);
+KP_EXPORT_SYMBOL(lib_memcpy);
+KP_EXPORT_SYMBOL(lib_memmove);
+KP_EXPORT_SYMBOL(lib_memrchr);
+KP_EXPORT_SYMBOL(lib_memset);
+KP_EXPORT_SYMBOL(lib_memswap);
+KP_EXPORT_SYMBOL(lib_memmem);
+
+KP_EXPORT_SYMBOL(lib_strcasecmp);
+KP_EXPORT_SYMBOL(lib_strchr);
+KP_EXPORT_SYMBOL(lib_strcmp);
+KP_EXPORT_SYMBOL(lib_strcpy);
+KP_EXPORT_SYMBOL(lib_strlcpy);
+KP_EXPORT_SYMBOL(lib_strlen);
+KP_EXPORT_SYMBOL(lib_strncasecmp);
+KP_EXPORT_SYMBOL(lib_strncat);
+KP_EXPORT_SYMBOL(lib_strcat);
+KP_EXPORT_SYMBOL(lib_strncmp);
+KP_EXPORT_SYMBOL(lib_strncpy);
+KP_EXPORT_SYMBOL(lib_strnlen);
+KP_EXPORT_SYMBOL(lib_strpbrk);
+KP_EXPORT_SYMBOL(lib_strrchr);
+KP_EXPORT_SYMBOL(lib_strsep);
+KP_EXPORT_SYMBOL(lib_strspn);
+KP_EXPORT_SYMBOL(lib_strstr);
+KP_EXPORT_SYMBOL(lib_kstrtoull);
+KP_EXPORT_SYMBOL(lib_kstrtoll);

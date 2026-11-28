@@ -242,24 +242,33 @@ int32_t find_memstart_addr_offset(kallsym_t *kallsym, char *img_buf, int imglen)
     if (off > 0) return off;
 
     int32_t init_off = try_get_symbol_offset_zero(kallsym, img_buf, "arm64_memblock_init");
-    if (init_off > 0 && init_off + 0x100 <= imglen) {
-        for (int i = init_off; i < init_off + 0x100; i += 4) {
+    if (init_off > 0 && init_off + 0x180 <= imglen) {
+        for (int i = init_off; i < init_off + 0x180; i += 4) {
             uint32_t insn = *(uint32_t *)(img_buf + i);
             // and xd, xn, #0xffffffffc0000000 (round_down to 1GB)
             if ((insn & 0xfffffc00) == 0x92628400) {
-                for (int k = i + 4; k < i + 16 && k + 4 <= imglen; k += 4) {
+                int rd = insn & 0x1f;
+                for (int k = i + 4; k < i + 0x60 && k + 4 <= imglen; k += 4) {
                     uint32_t next_insn = *(uint32_t *)(img_buf + k);
-                    // str xt, [xRn, #offset] (64-bit unsigned imm str: opc=00, size=11, 11100101)
-                    if ((next_insn & 0xffc00000) == 0xf9000000) {
+                    // str x<rd>, [xRn, #offset] (64-bit unsigned imm str; skip stack spills)
+                    if ((next_insn & 0xffc00000) == 0xf9000000 && (int)(next_insn & 0x1f) == rd) {
                         int rn = (next_insn >> 5) & 0x1f;
+                        if (rn == 31) continue;
                         int offset = ((next_insn >> 10) & 0xfff) << 3;
-                        // search backward for adrp to rn
-                        for (int j = k - 4; j >= init_off && j >= k - 64; j -= 4) {
+                        int32_t add_off = 0;
+                        // search backward for adrp to rn (and optional add if offset == 0)
+                        for (int j = k - 4; j >= init_off && j >= k - 0x80; j -= 4) {
                             uint32_t prev = *(uint32_t *)(img_buf + j);
+                            if (offset == 0 && aarch64_insn_is_add_imm(prev) && (prev & 0x1f) == rn &&
+                                ((prev >> 5) & 0x1f) == rn) {
+                                add_off = ((prev >> 10) & 0xfff);
+                                if ((prev >> 22) & 1) add_off <<= 12;
+                                continue;
+                            }
                             if (aarch64_insn_is_adrp(prev) && (prev & 0x1f) == rn) {
                                 int32_t adrp_off = aarch64_insn_adrp_get_offset(prev);
                                 int32_t pc_page = j & ~0xfff;
-                                int32_t target = pc_page + adrp_off + offset;
+                                int32_t target = pc_page + adrp_off + offset + add_off;
                                 if (target > 0 && target < imglen) {
                                     tools_logi("found memstart_addr via arm64_memblock_init at offset 0x%08x\n", target);
                                     return target;
@@ -273,18 +282,19 @@ int32_t find_memstart_addr_offset(kallsym_t *kallsym, char *img_buf, int imglen)
     }
 
     int32_t ro_off = try_get_symbol_offset_zero(kallsym, img_buf, "mark_linear_text_alias_ro");
-    if (ro_off > 0 && ro_off + 0x60 <= imglen) {
-        for (int i = ro_off; i < ro_off + 0x60; i += 4) {
+    if (ro_off > 0 && ro_off + 0x90 <= imglen) {
+        for (int i = ro_off; i < ro_off + 0x90; i += 4) {
             uint32_t insn = *(uint32_t *)(img_buf + i);
-            // orr xd, xn, #0xffffffc000000000 (PAGE_OFFSET for 39-bit VA: 0xb25a6400 mask)
-            if ((insn & 0xfffffc00) == 0xb25a6400) {
-                // look backward for ldr xt, [xRn, #offset]
-                for (int k = i - 4; k >= ro_off && k >= i - 20; k -= 4) {
+            // PAGE_OFFSET masks: 39-bit (<5.4 0xb25a6400, >=5.4 0xb2594000), 48-bit (<5.4 0xb2514000, >=5.4 0xb2503c00)
+            uint32_t masked = insn & 0xfffffc00U;
+            if (masked == 0xb25a6400U || masked == 0xb2514000U || masked == 0xb2503c00U || masked == 0xb2594000U) {
+                for (int k = i - 4; k >= ro_off && k >= i - 0x50; k -= 4) {
                     uint32_t ldr_insn = *(uint32_t *)(img_buf + k);
-                    if ((ldr_insn & 0xffc00000) == 0xf9400000) { // 64-bit LDR imm
+                    if ((ldr_insn & 0xffc00000U) == 0xf9400000U) { // 64-bit LDR imm
                         int rn = (ldr_insn >> 5) & 0x1f;
+                        if (rn == 31) continue;
                         int offset = ((ldr_insn >> 10) & 0xfff) << 3;
-                        for (int j = k - 4; j >= ro_off && j >= k - 32; j -= 4) {
+                        for (int j = k - 4; j >= ro_off && j >= k - 0x40; j -= 4) {
                             uint32_t prev = *(uint32_t *)(img_buf + j);
                             if (aarch64_insn_is_adrp(prev) && (prev & 0x1f) == rn) {
                                 int32_t adrp_off = aarch64_insn_adrp_get_offset(prev);
@@ -486,8 +496,8 @@ int fillin_patch_config(kallsym_t *kallsym, char *img_buf, int imglen, patch_con
     symbol->kallsyms_token_table_offset = kallsym->kallsyms_token_table_offset;
     symbol->kallsyms_token_index_offset = kallsym->kallsyms_token_index_offset;
     symbol->kallsyms_offsets_offset = kallsym->has_relative_base ? kallsym->kallsyms_offsets_offset : kallsym->kallsyms_addresses_offset;
-    // Runtime symbols on KASLR kernels resolve from kernel_va, not the unslid static base.
-    symbol->kallsyms_relative_base = 0;
+    // Slide-invariant offset of kallsyms_relative_base from _text (0 except >=5.10 KALLSYMS_ALL=n where it is _stext - _text).
+    symbol->kallsyms_relative_base = kallsym->has_relative_base ? (uint64_t)(int64_t)kallsym->relative_base_offset : 0;
 
     if ((is_be() ^ target_is_be)) {
         for (int64_t *pos = (int64_t *)symbol; pos <= (int64_t *)symbol; pos++) {
