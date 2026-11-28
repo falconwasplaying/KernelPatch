@@ -451,6 +451,12 @@ static void before(hook_fargs6_t *args, void *udata)
     if (uid != 0 && !trusted_mgr && !su_allow) return;
     if (get_ap_mod_exclude(uid)) return;
 
+    // Validate arg1 (cmd / non-negative length) before reading arg0 so calls
+    // rejected early by sys_truncate (e.g. length < 0 probes) never fault user pages.
+    long ver_xx_cmd = (long)syscall_argn(args, 1);
+    long cmd = ver_xx_cmd & 0xFFFF;
+    if (ver_xx_cmd < 0 || cmd < SUPERCALL_HELLO || cmd > SUPERCALL_MAX) return;
+
     int is_trusted_caller = 0;
     int is_authed = 0;
     if (has_preset_superkey()) {
@@ -470,10 +476,6 @@ static void before(hook_fargs6_t *args, void *udata)
     }
 
     if (!is_trusted_caller) return;
-
-    long ver_xx_cmd = (long)syscall_argn(args, 1);
-    long cmd = ver_xx_cmd & 0xFFFF;
-    if (cmd < SUPERCALL_HELLO || cmd > SUPERCALL_MAX) return;
 
     // todo: from 0.10.5
     // uint32_t ver = (ver_xx_cmd & 0xFFFFFFFF00000000ul) >> 32;
