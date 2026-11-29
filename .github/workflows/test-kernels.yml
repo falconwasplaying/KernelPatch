@@ -32,9 +32,16 @@ jobs:
 
       - name: Install host build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake cpio curl gcc-aarch64-linux-gnu gzip make xz-utils zlib1g-dev
+          for attempt in 1 2 3 4 5; do
+            sudo rm -rf /var/lib/apt/lists/*
+            if sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::No-Cache=True && \
+               sudo apt-get install -y --fix-missing \
+                 cmake cpio curl gcc-aarch64-linux-gnu gzip make xz-utils zlib1g-dev; then
+              break
+            fi
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+          done
 
       - name: Install ARM GNU bare-metal toolchain
         run: |
@@ -210,8 +217,17 @@ jobs:
             bash -lc '
               set -euxo pipefail
               export DEBIAN_FRONTEND=noninteractive
-              apt-get update
-              apt-get install -y --no-install-recommends \
+              apt_retry() {
+                for attempt in 1 2 3 4 5; do
+                  rm -rf /var/lib/apt/lists/*
+                  if apt-get update -o Acquire::Retries=5 -o Acquire::http::No-Cache=True && "$@"; then
+                    return 0
+                  fi
+                  [ "$attempt" -lt 5 ] || return 1
+                  sleep $((attempt * 5))
+                done
+              }
+              apt_retry apt-get install -y --no-install-recommends --fix-missing \
                 bc bison flex gcc make xz-utils cpio kmod \
                 gcc-aarch64-linux-gnu libssl-dev ca-certificates
               apt-get install -y --no-install-recommends libelf-dev || true
@@ -272,8 +288,15 @@ jobs:
         id: qemu
         if: (github.event_name == 'push' || inputs.run_qemu) && steps.patch.outcome == 'success'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y qemu-system-arm
+          for attempt in 1 2 3 4 5; do
+            sudo rm -rf /var/lib/apt/lists/*
+            if sudo apt-get update -o Acquire::Retries=5 -o Acquire::http::No-Cache=True && \
+               sudo apt-get install -y --fix-missing qemu-system-arm; then
+              break
+            fi
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+          done
           set +e
           timeout 120s qemu-system-aarch64 \
             -machine virt -cpu cortex-a57 -smp 4 -m 512M \
